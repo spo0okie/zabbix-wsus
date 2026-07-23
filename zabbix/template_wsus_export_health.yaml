@@ -1,0 +1,170 @@
+# Шаблон для WSUS-СЕРВЕРОВ площадок: мониторинг здоровья механизма выгрузки.
+# WSUS-хост заводится в Zabbix ТОЛЬКО ради этого шаблона — метрики обновлений
+# конкретных машин на нём не живут (они на целевых узлах).
+# Требует макрос {$WSUS} (обычно приходит из шаблона площадки, линкуемого и на WSUS-хост).
+# Формат: Zabbix 6.0 (импортируется в 6.0/6.4/7.x).
+zabbix_export:
+  version: '6.0'
+  date: '2026-07-23T00:00:00Z'
+  groups:
+    - uuid: 5035490e008c42f6a11f7c2747c36dd3
+      name: Templates
+  templates:
+    - uuid: 87c72cc8bcb3483281caf69d354a3362
+      template: 'WSUS export health'
+      name: 'WSUS export health'
+      description: |
+        Контроль механизма выгрузки pending-обновлений с WSUS: файл доступен по HTTP, свежий и не пустой.
+        Читает блок _meta того же pending.json, который потребляют целевые узлы, — то есть проверяется вся цепочка: scheduled task отработал, файл записан, IIS его отдаёт.
+
+        Макрос {$WSUS} (FQDN этого WSUS-сервера) здесь НАРОЧНО не объявлен — он приходит из шаблона площадки; при линковке напрямую задать {$WSUS} на хосте.
+      groups:
+        - name: Templates
+      items:
+        - uuid: c0eaa4498db344fbb9f5709648655fc3
+          name: 'Выгрузка WSUS: метаданные (_meta)'
+          type: HTTP_AGENT
+          key: wsus.export.meta
+          delay: '{$WSUS.INTERVAL}'
+          history: 1d
+          trends: '0'
+          value_type: TEXT
+          description: |
+            Мастер-элемент: забирает pending.json и оставляет только маленький блок _meta.
+            Остальные элементы шаблона — зависимые от него.
+            Unsupported = файл недоступен (task не отработал ни разу, IIS не отдаёт, файрвол) либо в нём нет _meta (старая версия экспортёра).
+          timeout: 10s
+          url: 'http://{$WSUS}:{$WSUS.PORT}/wsus-status/pending.json'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$._meta'
+          tags:
+            - tag: component
+              value: wsus
+        - uuid: f03ad1bf5e2c4dbbbd6a02dfc2ea5283
+          name: 'Выгрузка WSUS: время формирования'
+          type: DEPENDENT
+          key: wsus.export.generated
+          delay: '0'
+          history: 14d
+          trends: '0'
+          units: unixtime
+          description: 'Момент формирования файла экспортёром (unixtime из _meta.generated). По нему считается устаревание.'
+          master_item:
+            key: wsus.export.meta
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.generated
+          tags:
+            - tag: component
+              value: wsus
+          triggers:
+            - uuid: 641e2d2cb34b448f8b96e743a1a4d43d
+              expression: 'nodata(/WSUS export health/wsus.export.generated,{$WSUS.NODATA})=1'
+              name: 'Выгрузка WSUS недоступна'
+              priority: HIGH
+              description: |
+                Метаданные выгрузки не приходят дольше {$WSUS.NODATA}: файл не отдаётся по HTTP (IIS, файрвол до прокси, каталог удалён) или в нём нет блока _meta.
+                Пока горит этот триггер, nodata-триггеры на целевых узлах площадки тоже сработают — первопричина здесь.
+            - uuid: b964cb7d5ecb499dac7d9be3051af1b9
+              expression: 'fuzzytime(/WSUS export health/wsus.export.generated,{$WSUS.MAXAGE})=0'
+              name: 'Выгрузка WSUS устарела'
+              priority: HIGH
+              description: |
+                Файл отдаётся, но сформирован больше {$WSUS.MAXAGE} назад: scheduled task не запускается или падает.
+                Смотреть на WSUS-сервере: журнал Application (источник WsusExport) и историю задачи 'Zabbix WSUS pending export' в планировщике.
+                Пока файл устаревший, целевые узлы площадки получают несвежие значения без каких-либо признаков проблемы у себя.
+              dependencies:
+                - name: 'Выгрузка WSUS недоступна'
+                  expression: 'nodata(/WSUS export health/wsus.export.generated,{$WSUS.NODATA})=1'
+        - uuid: 5855a2693681480bb1f8d9086424a392
+          name: 'Выгрузка WSUS: хостов в выгрузке'
+          type: DEPENDENT
+          key: wsus.export.hosts.total
+          delay: '0'
+          history: 30d
+          description: 'Сколько локальных хостов знает эта WSUS-реплика (_meta.hostsTotal). Резкое падение — признак проблем с регистрацией клиентов в WSUS.'
+          master_item:
+            key: wsus.export.meta
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.hostsTotal
+          tags:
+            - tag: component
+              value: wsus
+          triggers:
+            - uuid: edb42a2082844b5284c43bc967f4cdbe
+              expression: 'last(/WSUS export health/wsus.export.hosts.total)=0'
+              name: 'Выгрузка WSUS не содержит ни одного хоста'
+              priority: HIGH
+              description: 'Файл формируется, но WSUS не отдал ни одного компьютера: реплика потеряла клиентов или сломан Admin API. Мониторинг обновлений площадки фактически слеп.'
+        - uuid: 1107d1fe87d040c396cd162df967e90e
+          name: 'Выгрузка WSUS: хостов с pending > 0'
+          type: DEPENDENT
+          key: wsus.export.hosts.pending
+          delay: '0'
+          history: 30d
+          description: 'Сколько хостов площадки имеют непоставленные обновления (_meta.hostsPending). Обзорная метрика хода раскатки.'
+          master_item:
+            key: wsus.export.meta
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.hostsPending
+          tags:
+            - tag: component
+              value: wsus
+        - uuid: 69447bb45b7b4919ac145e82106b5762
+          name: 'Выгрузка WSUS: сумма pending по площадке'
+          type: DEPENDENT
+          key: wsus.export.pending.sum
+          delay: '0'
+          history: 30d
+          description: 'Суммарное число непоставленных обновлений по всем хостам площадки (_meta.sumPending). Обзорная метрика хода раскатки.'
+          master_item:
+            key: wsus.export.meta
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sumPending
+          tags:
+            - tag: component
+              value: wsus
+        - uuid: a839a03bed254fdd86c8acc07b628f1e
+          name: 'Выгрузка WSUS: downstream-серверов у реплики'
+          type: DEPENDENT
+          key: wsus.export.downstream
+          delay: '0'
+          history: 30d
+          description: 'Число нижестоящих WSUS-серверов у этой реплики (_meta.downstream). Архитектура выгрузки корректна только для листовой реплики (0).'
+          master_item:
+            key: wsus.export.meta
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.downstream
+          tags:
+            - tag: component
+              value: wsus
+          triggers:
+            - uuid: 349d974c39f84415999f492910c0034c
+              expression: 'last(/WSUS export health/wsus.export.downstream)>0'
+              name: 'У WSUS-реплики появились downstream-серверы'
+              priority: WARNING
+              description: 'Реплика перестала быть листовой: экспорт с локальным scope недосчитывает хосты нижестоящих серверов. Нужно разбирать топологию площадки (см. CLAUDE.md п.5.1 в репозитории мониторинга).'
+      macros:
+        - macro: '{$WSUS.INTERVAL}'
+          value: 5m
+          description: 'Период опроса метаданных выгрузки.'
+        - macro: '{$WSUS.MAXAGE}'
+          value: 30m
+          description: 'Допустимый возраст файла выгрузки. Должен быть в несколько раз больше периода scheduled task (по умолчанию 5 мин).'
+        - macro: '{$WSUS.NODATA}'
+          value: 30m
+          description: 'Сколько ждать отсутствия данных до триггера недоступности выгрузки.'
+        - macro: '{$WSUS.PORT}'
+          value: '8530'
+          description: 'HTTP-порт сайта WSUS, через который отдаётся выгрузка (vdir wsus-status).'
