@@ -65,6 +65,25 @@ function Get-WsusReportersGroup {
     return $group.Name
 }
 
+# Добавляет учётную запись пула в группу чтения WSUS. Повторный запуск безопасен.
+function Add-WsusPoolMember {
+    param($Group, [string]$PoolSid)
+
+    # IsMember может не распознать виртуальную учётную запись пула по SID.
+    # Сам Windows проверяет членство при добавлении, поэтому вызываем Add напрямую.
+    try {
+        $Group.Add("WinNT://$PoolSid")
+    } catch {
+        # PowerShell оборачивает ошибку ADSI. Проверяем исходный код Windows,
+        # чтобы не зависеть от языка сообщения. 1378 означает «уже в группе».
+        $alreadyMember = 0x80070562
+        if ($_.Exception.GetBaseException().HResult -ne $alreadyMember) {
+            throw
+        }
+        Write-Host 'Учётная запись пула уже входит в группу чтения WSUS.'
+    }
+}
+
 # Возвращает каталог комплекта. При запуске из распакованного ZIP интернет не нужен.
 function Get-WsusPackage {
     param([string]$ScriptDirectory)
@@ -159,8 +178,7 @@ $identity = "IIS APPPOOL\$pool"
 $account = New-Object System.Security.Principal.NTAccount($identity)
 $sid = $account.Translate([System.Security.Principal.SecurityIdentifier])
 $group = [ADSI]"WinNT://$env:COMPUTERNAME/$groupName,group"
-$member = "WinNT://$($sid.Value)"
-if (-not $group.IsMember($member)) { $group.Add($member) }
+Add-WsusPoolMember -Group $group -PoolSid $sid.Value
 
 # Пул и анонимный пользователь IIS (IUSR, S-1-5-17) получают чтение и запуск (RX).
 # Флаги OI и CI распространяют права на файлы и подкаталоги приложения.

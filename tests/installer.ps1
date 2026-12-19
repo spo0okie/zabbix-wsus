@@ -35,6 +35,26 @@ Assert-InstallError { Get-WsusReportersGroup } 'не найдена'
 $registrySid = $null
 Assert-InstallError { Get-WsusReportersGroup } 'WsusReportersSid'
 
+# Имитируем ADSI. Первая установка добавляет SID, вторая получает ошибку Windows 1378.
+$group = [pscustomobject]@{ Member = $null }
+$group | Add-Member -MemberType ScriptMethod -Name Add -Value {
+    param($member)
+    if ($this.Member -eq $member) {
+        throw [System.Runtime.InteropServices.COMException]::new('Already a member', 0x80070562)
+    }
+    $this.Member = $member
+}
+$poolSid = 'S-1-5-82-1-2-3-4-5'
+Add-WsusPoolMember -Group $group -PoolSid $poolSid
+if ($group.Member -ne "WinNT://$poolSid") { throw 'Не добавлен SID пула.' }
+Add-WsusPoolMember -Group $group -PoolSid $poolSid
+
+# Отказ в доступе должен по-прежнему прерывать установку.
+$group | Add-Member -MemberType ScriptMethod -Name Add -Force -Value {
+    throw [System.Runtime.InteropServices.COMException]::new('Access denied', 0x80070005)
+}
+Assert-InstallError { Add-WsusPoolMember -Group $group -PoolSid $poolSid } 'Access denied'
+
 # Подменяем сетевые запросы. Настоящий ZIP создаём из одного тестового файла.
 function Invoke-RestMethod { return $release }
 function Invoke-WebRequest {
@@ -56,4 +76,4 @@ if ((Get-Content "$package\WsusLive.dll") -ne 'test') { throw 'Ошибка ра
 # Без ответа GitHub комплект из папки deploy должен по-прежнему открываться.
 $release = $null
 if ((Get-WsusPackage "$package\deploy") -ne $package) { throw 'Ошибка автономной установки.' }
-Write-Host 'OK: выбор группы, проверка SHA-256, распаковка и автономный режим.'
+Write-Host 'OK: выбор группы, повторная установка, отказ в доступе, проверка SHA-256, распаковка и автономный режим.'
