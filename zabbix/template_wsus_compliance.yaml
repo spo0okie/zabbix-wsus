@@ -1,62 +1,152 @@
 zabbix_export:
-  version: '6.0'
-  date: '2026-12-18T00:00:00Z'
-  groups:
+  version: '7.0'
+  template_groups:
     - uuid: 5035490e008c42f6a11f7c2747c36dd3
       name: Templates
   templates:
-    - uuid: 6f023fbfb8b349f79ef21100c832780d
-      template: 'WSUS Windows compliance'
-      name: 'WSUS Windows compliance'
+    - uuid: 054e82ef55404231897c3730ff07663f
+      template: 'WSUS Windows compliance LLD'
+      name: 'WSUS Windows compliance LLD'
       description: |
-        На Windows-узле задайте техническое имя по FQDN в WSUS.
-        Макрос {$WSUS} с адресом WSUS задаётся на площадке или узле.
+        Техническое имя узла должно совпадать с FQDN в WSUS.
+        В {$WSUS.ALLOWED} перечислите разрешённые адреса через запятую.
+        Агент читает WUServer, а HTTP-запрос выполняет Zabbix Server или Proxy.
       groups:
         - name: Templates
       items:
-        - uuid: bfb45e49522f4881becc445cc8c965c9
-          name: 'Нет подтверждённых пропусков обновлений Windows по данным WSUS'
-          type: HTTP_AGENT
-          key: wsus.updates.compliant
+        - uuid: cc66c15bc63e4d1aa45371897a0aa360
+          name: 'WSUS: адрес WUServer из реестра Windows'
+          type: ZABBIX_PASSIVE
+          key: 'registry.get[HKLM\SOFTWARE\Policies\Microsoft\Windows,values,"(?i)^WUServer$"]'
           delay: '{$WSUS.INTERVAL}'
-          history: 30d
+          history: 7d
           trends: '0'
-          value_type: UNSIGNED
+          value_type: CHAR
           description: |
-            1 — WSUS не сообщает о пропусках. Unknown не вызывает тревогу.
-            0 — хотя бы одно назначенное обновление имеет статус NotInstalled, Downloaded, Failed или InstalledPendingReboot.
-            WSUS получает отчёт с задержкой. Для ручной отправки очереди на поддерживаемых версиях Windows выполните wuauclt.exe /reportnow.
-          timeout: 10s
-          url: 'http://{$WSUS}:{$WSUS.PORT}/wsus-live/status.ashx?host={HOST.HOST}'
-          status_codes: '200'
-          follow_redirects: 'NO'
+            Поиск от родительского раздела даёт пустой список и при отсутствии WindowsUpdate.
+            MISSING — параметр отсутствует или пуст. INVALID — неверный или неразрешённый адрес.
           preprocessing:
-            - type: MATCHES_REGEX
+            - type: JAVASCRIPT
               parameters:
-                - '^[01]$'
+                - |
+                  // registry.get обходит вложенные разделы. Берём только политику Windows Update.
+                  var rows = JSON.parse(value);
+                  if (!Array.isArray(rows)) {
+                      throw 'Ожидался список значений registry.get';
+                  }
+                  var path = 'hklm\\software\\policies\\microsoft\\windows\\windowsupdate';
+                  for (var i = 0; i < rows.length; i++) {
+                      if (rows[i].fullkey.toLowerCase() !== path) {
+                          continue;
+                      }
+                      if (typeof rows[i].data !== 'string') {
+                          return 'INVALID';
+                      }
+
+                      var url = rows[i].data.trim().toLowerCase();
+                      if (!url) {
+                          return 'MISSING';
+                      }
+
+                      // Прокси может обращаться только к адресам из списка администратора.
+                      url = url.replace(/\/$/, '');
+                      if (!/^https?:\/\/[a-z0-9.-]+(:[0-9]+)?$/.test(url)) {
+                          return 'INVALID';
+                      }
+                      var allowed = '{$WSUS.ALLOWED}'.toLowerCase().split(',');
+                      for (var j = 0; j < allowed.length; j++) {
+                          if (url === allowed[j].trim()) {
+                              return url;
+                          }
+                      }
+                      return 'INVALID';
+                  }
+                  return 'MISSING';
           tags:
             - tag: component
               value: wsus
           triggers:
-            - uuid: d0bef69383e04729a60babb60017572c
-              expression: 'last(/WSUS Windows compliance/wsus.updates.compliant)=0'
-              name: 'Установлены не все требуемые обновления Windows'
+            - uuid: 62b6c94a945244c99eadf6e4a4622ec6
+              expression: 'last(/WSUS Windows compliance LLD/registry.get[HKLM\SOFTWARE\Policies\Microsoft\Windows,values,"(?i)^WUServer$"])="MISSING"'
+              name: 'WSUS: в реестре Windows отсутствует или пуст WUServer'
               priority: WARNING
-              description: 'Проверьте установку, необходимость перезагрузки и время последнего отчёта в WSUS.'
-            - uuid: 11ccf28221ea4864b26aab6b83f4b65b
-              expression: 'nodata(/WSUS Windows compliance/wsus.updates.compliant,{$WSUS.NODATA})=1'
-              name: 'Нет данных об установке обновлений Windows в WSUS'
+              description: 'Проверьте применение групповой политики Windows Update и права агента на чтение раздела WindowsUpdate.'
+            - uuid: 5d768f1eada94c18ba678d3251d8432a
+              expression: 'last(/WSUS Windows compliance LLD/registry.get[HKLM\SOFTWARE\Policies\Microsoft\Windows,values,"(?i)^WUServer$"])="INVALID"'
+              name: 'WSUS: адрес WUServer некорректен или не разрешён'
               priority: WARNING
+              description: 'Сверьте WUServer с политикой и списком {$WSUS.ALLOWED}.'
+            - uuid: 8631ea0bb32c42d19e0b09fa02b2d8be
+              expression: 'nodata(/WSUS Windows compliance LLD/registry.get[HKLM\SOFTWARE\Policies\Microsoft\Windows,values,"(?i)^WUServer$"],{$WSUS.NODATA})=1'
+              name: 'WSUS: нет данных от агента о WUServer'
+              priority: WARNING
+              description: 'Проверьте доступность агента, поддержку registry.get и права чтения реестра.'
+      discovery_rules:
+        - uuid: d8c44f2c08f54cf189260030dfb8b039
+          name: 'WSUS: обнаружение сервера по WUServer'
+          type: DEPENDENT
+          key: wsus.discovery
+          delay: '0'
+          lifetime: 30d
+          enabled_lifetime_type: DISABLE_IMMEDIATELY
+          master_item:
+            key: 'registry.get[HKLM\SOFTWARE\Policies\Microsoft\Windows,values,"(?i)^WUServer$"]'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  // Пустой список отключает опрос прежнего сервера при потере настройки.
+                  if (value === 'MISSING' || value === 'INVALID') {
+                      return '[]';
+                  }
+                  // Постоянный ID сохраняет историю одной проверки при смене WSUS.
+                  return JSON.stringify([{'{#ID}': 'default', '{#WSUS}': value}]);
+          item_prototypes:
+            - uuid: 01710ac5107b4e4c83abdd00ca2b4cba
+              name: 'Нет подтверждённых пропусков обновлений Windows по данным WSUS'
+              type: HTTP_AGENT
+              key: wsus.updates.compliant[{#ID}]
+              delay: '{$WSUS.INTERVAL}'
+              history: 30d
+              trends: '0'
+              value_type: UNSIGNED
               description: |
-                Проверьте последнюю ошибку элемента. HTTP 404 — проверьте FQDN и регистрацию узла в WSUS площадки.
-                При массовой ошибке проверьте доступ прокси к IIS и работоспособность WSUS.
+                1 — WSUS не сообщает о пропусках. Unknown не вызывает тревогу.
+                0 — хотя бы одно назначенное обновление имеет статус NotInstalled, Downloaded, Failed или InstalledPendingReboot.
+                WSUS получает отчёт с задержкой. Для ручной отправки очереди на поддерживаемых версиях Windows выполните wuauclt.exe /reportnow.
+              timeout: 10s
+              url: '{#WSUS}/wsus-live/status.ashx?host={HOST.HOST}'
+              status_codes: '200'
+              follow_redirects: 'NO'
+              verify_peer: 'YES'
+              verify_host: 'YES'
+              preprocessing:
+                - type: MATCHES_REGEX
+                  parameters:
+                    - '^[01]$'
+              tags:
+                - tag: component
+                  value: wsus
+              trigger_prototypes:
+                - uuid: 4ccb3a5e19aa49e5922f715f4bc4b1ff
+                  expression: 'last(/WSUS Windows compliance LLD/wsus.updates.compliant[{#ID}])=0'
+                  name: 'Установлены не все требуемые обновления Windows'
+                  priority: WARNING
+                  description: 'Проверьте установку, необходимость перезагрузки и время последнего отчёта в WSUS.'
+                - uuid: 86adfd2f844d4edb9aebe700371bda2c
+                  expression: 'nodata(/WSUS Windows compliance LLD/wsus.updates.compliant[{#ID}],{$WSUS.NODATA})=1'
+                  name: 'Нет данных об установке обновлений Windows в WSUS'
+                  priority: WARNING
+                  description: |
+                    Проверьте последнюю ошибку элемента. HTTP 404 — проверьте FQDN и регистрацию узла на сервере {#WSUS}.
+                    При массовой ошибке проверьте доступ прокси к IIS и работоспособность WSUS.
       macros:
+        - macro: '{$WSUS.ALLOWED}'
+          value: ''
+          description: 'Разрешённые адреса без конечного слеша через запятую, например http://wsus-a.example.org:8530,http://wsus-b.example.org:8530'
         - macro: '{$WSUS.INTERVAL}'
           value: 5m
-          description: 'Интервал прямых запросов к WSUS.'
+          description: 'Интервал чтения реестра и прямых запросов к WSUS.'
         - macro: '{$WSUS.NODATA}'
           value: 30m
           description: 'Допустимый перерыв между значениями. Задайте больше интервала опроса.'
-        - macro: '{$WSUS.PORT}'
-          value: '8530'
-          description: 'Порт HTTP сайта WSUS Administration.'

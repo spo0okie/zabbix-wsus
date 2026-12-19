@@ -1,8 +1,13 @@
 # Проверка обновлений Windows через WSUS для Zabbix
 
-На каждом Windows-узле одна метрика `wsus.updates.compliant`. При каждом
-опросе Zabbix Proxy обращается в IIS на WSUS площадки. Обработчик читает
-WSUS Admin API заново. Промежуточных файлов, фоновой задачи и кэша нет.
+Агент Zabbix читает `WUServer` из реестра Windows. По этому адресу правило
+обнаружения (LLD) создаёт одну проверку `wsus.updates.compliant[default]`.
+При смене групповой политики адрес меняется автоматически, история сохраняется.
+Привязка компьютера к площадке в инвентаризации для выбора WSUS не нужна.
+
+Zabbix Proxy или Server при каждом опросе обращается к IIS выбранного WSUS.
+Обработчик запрашивает WSUS Admin API заново и возвращает только `0` или `1`
+при успешной проверке. Промежуточных файлов, фоновой задачи и кэша нет.
 
 **[Скачать установщик installLive.ps1](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/installLive.ps1)** · [ZIP для установки без интернета](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/zabbix-wsus.zip)
 
@@ -17,7 +22,11 @@ WSUS Admin API заново. Промежуточных файлов, фонов
 стабильный релиз. Для установки без интернета распакуйте ZIP и запустите
 `.\deploy\installLive.ps1` с тем же параметром.
 
-[Установка и пилот](deploy/README.md) · [Шаблон Zabbix 6.0](zabbix/template_wsus_compliance.yaml) · [Код обработчика](https://github.com/spo0okie/zabbix-wsus/blob/master/service/Status.cs)
+[Установка и пилот](deploy/README.md) · [Шаблон Zabbix 7.0](zabbix/template_wsus_compliance.yaml) · [Код обработчика](https://github.com/spo0okie/zabbix-wsus/blob/master/service/Status.cs)
+
+**Перед привязкой шаблона** укажите в `{$WSUS.ALLOWED}` разрешённые URL серверов
+WSUS через запятую. По умолчанию список пуст и HTTP-запросы отключены.
+[Настройка LLD и переход со старого шаблона](deploy/README.md#zabbix).
 
 ```http
 GET /wsus-live/status.ashx?host=pc.example.org HTTP/1.1
@@ -43,7 +52,11 @@ Host: wsus.example.org:8530
 Если в WSUS записано `pc.example.org`, запрос по имени `pc` его не найдёт.
 Возраст уже полученного отчёта не влияет на результат.
 
-**Две независимые тревоги** на целевом узле. Значение `0` вызывает
+**Настройка Windows.** Отдельный триггер сообщает об отсутствующем или пустом
+`WUServer` даже при первой проверке узла. Для некорректного или неразрешённого
+адреса и для отсутствия данных от агента предусмотрены свои тревоги.
+
+**Проверка обновлений.** Значение `0` вызывает
 тревогу о неполной установке. Любой ответ кроме HTTP 200 с одним символом
 `0` или `1` не даёт нового значения. Через 30 минут без значений срабатывает
 `nodata()`. При восстановлении опроса эта тревога снимается даже при `0`.
