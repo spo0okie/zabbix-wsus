@@ -26,7 +26,7 @@ jobs:
       - name: Установить библиотеку WSUS из компонентов Windows Server
         run: |
           $result = Install-WindowsFeature -Name UpdateServices-API
-          if (-not $result.Success) { throw 'Не удалось установить WSUS API.' }
+          if (-not $result.Success) { throw $result.ExitCode }
       - name: Собрать DLL с настоящим WSUS API и упаковать установочный комплект
         run: .\build.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
