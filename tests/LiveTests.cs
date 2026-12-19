@@ -39,6 +39,7 @@ namespace Microsoft.UpdateServices.Administration
     public class AdminProxy
     {
         public static List<IComputerTarget> Machines = new List<IComputerTarget>();
+        public static List<IComputerTarget> DownstreamMachines = new List<IComputerTarget>();
         public static bool Offline;
         /// <summary>Имитирует открытие нового подключения.</summary>
         public static AdminProxy GetUpdateServer()
@@ -46,12 +47,15 @@ namespace Microsoft.UpdateServices.Administration
             if (Offline) throw new Exception("WSUS offline");
             return new AdminProxy();
         }
-        /// <summary>Включает частичные совпадения, как поиск по подстроке.</summary>
+        /// <summary>Ищет по части имени среди местных ПК и, по запросу, клиентов реплик.</summary>
         public List<IComputerTarget> GetComputerTargets(ComputerTargetScope scope)
         {
-            if (scope.IncludeDownstreamComputerTargets || String.IsNullOrEmpty(scope.NameIncludes))
-                throw new Exception("Invalid scope");
-            return Machines;
+            var computers = new List<IComputerTarget>(Machines);
+            if (scope.IncludeDownstreamComputerTargets)
+                computers.AddRange(DownstreamMachines);
+
+            return computers.FindAll(pc =>
+                pc.FullDomainName.IndexOf(scope.NameIncludes, StringComparison.OrdinalIgnoreCase) >= 0);
         }
     }
 }
@@ -100,6 +104,21 @@ class LiveTests
         var pc = new IComputerTarget { FullDomainName = "pc.example.org" };
         AdminProxy.Machines.Add(pc);
         Expect(200, "1"); // Нет обязательных обновлений.
+
+        // На центральном сервере этот компьютер известен только по отчёту реплики.
+        var remote = new IComputerTarget { FullDomainName = "branch.example.org" };
+        AdminProxy.DownstreamMachines.Add(remote);
+        var remoteUpdate = new IUpdateInstallationInfo { UpdateInstallationState = UpdateInstallationState.NotInstalled };
+        remote.Rows.Add(remoteUpdate);
+        Expect(200, "0", "host=BRANCH.example.org");
+        remoteUpdate.UpdateInstallationState = UpdateInstallationState.Installed;
+        Expect(200, "1", "host=branch.example.org");
+        Expect(200, "1"); // Местный компьютер по-прежнему виден.
+
+        // При совпадении имён на двух серверах нельзя выбирать отчёт наугад.
+        AdminProxy.Machines.Add(new IComputerTarget { FullDomainName = "branch.example.org" });
+        Expect(409, "", "host=branch.example.org");
+
         var update = new IUpdateInstallationInfo();
         pc.Rows.Add(update);
         Expect(503, ""); // Статус обновления пока неизвестен.

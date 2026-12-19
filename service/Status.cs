@@ -68,7 +68,7 @@ namespace WsusLive
             return false;
         }
 
-        /// <summary>Ищет компьютер по имени на местном WSUS. Проверка возможна только при одном совпадении.</summary>
+        /// <summary>Ищет единственную запись компьютера среди клиентов WSUS и его реплик.</summary>
         private static void Check(string host, HttpResponse response)
         {
             if (String.IsNullOrWhiteSpace(host) || host.Length > 253)
@@ -84,7 +84,9 @@ namespace WsusLive
             // ComputerTargetScope задаёт условия поиска. Запрос уйдёт при вызове GetComputerTargets.
             var scope = new ComputerTargetScope();
             scope.NameIncludes = host; // Имя компьютера содержит строку из параметра host.
-            scope.IncludeDownstreamComputerTargets = false; // Исключаем клиентов нижестоящих WSUS.
+            // Включаем компьютеры, сведения о которых нижестоящие WSUS передали этому серверу.
+            // Отдельно подключаться к каждой реплике не нужно.
+            scope.IncludeDownstreamComputerTargets = true;
 
             // GetComputerTargets возвращает список подходящих компьютеров, возможно пустой.
             // candidate — очередная запись WSUS, computer — найденное точное совпадение.
