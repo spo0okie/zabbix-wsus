@@ -9,7 +9,6 @@ zabbix_export:
       name: 'WSUS Windows compliance LLD'
       description: |
         Техническое имя узла должно совпадать с FQDN в WSUS.
-        В {$WSUS.ALLOWED} перечислите разрешённые адреса через запятую.
         Агент читает WUServer, а HTTP-запрос выполняет Zabbix Server или Proxy.
       groups:
         - name: Templates
@@ -24,11 +23,31 @@ zabbix_export:
           value_type: CHAR
           description: |
             Поиск от родительского раздела даёт пустой список и при отсутствии WindowsUpdate.
-            MISSING — параметр отсутствует или пуст. INVALID — неверный или неразрешённый адрес.
+            MISSING — параметр отсутствует или пуст. INVALID — неверный формат адреса.
           preprocessing:
             - type: JAVASCRIPT
               parameters:
                 - |
+                  // Проверяет короткое имя, DNS-имя или IPv4 в обычной десятичной записи.
+                  function validHost(host) {
+                      var parts = host.split('.');
+                      var numeric = /^[0-9.]+$/.test(host);
+                      if (numeric && parts.length !== 4) {
+                          return false;
+                      }
+                      for (var i = 0; i < parts.length; i++) {
+                          var part = parts[i];
+                          if (numeric) {
+                              if (!/^(0|[1-9][0-9]{0,2})$/.test(part) || Number(part) > 255) {
+                                  return false;
+                              }
+                          } else if (!/^[a-z0-9-]{1,63}$/.test(part) || /^-|-$/.test(part)) {
+                              return false;
+                          }
+                      }
+                      return true;
+                  }
+
                   // registry.get обходит вложенные разделы. Берём только политику Windows Update.
                   var rows = JSON.parse(value);
                   if (!Array.isArray(rows)) {
@@ -48,18 +67,18 @@ zabbix_export:
                           return 'MISSING';
                       }
 
-                      // Прокси может обращаться только к адресам из списка администратора.
+                      // Путь к обработчику и параметры запроса добавляет сам шаблон.
                       url = url.replace(/\/$/, '');
-                      if (!/^https?:\/\/[a-z0-9.-]+(:[0-9]+)?$/.test(url)) {
+                      var match = /^https?:\/\/([a-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(url);
+                      // Ограничение длины элемента типа «Символ».
+                      if (!match || url.length > 255 || !validHost(match[1])) {
                           return 'INVALID';
                       }
-                      var allowed = '{$WSUS.ALLOWED}'.toLowerCase().split(',');
-                      for (var j = 0; j < allowed.length; j++) {
-                          if (url === allowed[j].trim()) {
-                              return url;
-                          }
+                      var port = Number(match[2]);
+                      if (match[2] && (port < 1 || port > 65535)) {
+                          return 'INVALID';
                       }
-                      return 'INVALID';
+                      return url;
                   }
                   return 'MISSING';
           tags:
@@ -73,9 +92,9 @@ zabbix_export:
               description: 'Проверьте применение групповой политики Windows Update и права агента на чтение раздела WindowsUpdate.'
             - uuid: 5d768f1eada94c18ba678d3251d8432a
               expression: 'last(/WSUS Windows compliance LLD/registry.get[HKLM\SOFTWARE\Policies\Microsoft\Windows,values,"(?i)^WUServer$"])="INVALID"'
-              name: 'WSUS: адрес WUServer некорректен или не разрешён'
+              name: 'WSUS: некорректный адрес WUServer'
               priority: WARNING
-              description: 'Сверьте WUServer с политикой и списком {$WSUS.ALLOWED}.'
+              description: 'Проверьте протокол, имя сервера и порт в политике Windows Update. Пример адреса — http://wsus.example.org:8530.'
             - uuid: 8631ea0bb32c42d19e0b09fa02b2d8be
               expression: 'nodata(/WSUS Windows compliance LLD/registry.get[HKLM\SOFTWARE\Policies\Microsoft\Windows,values,"(?i)^WUServer$"],{$WSUS.NODATA})=1'
               name: 'WSUS: нет данных от агента о WUServer'
@@ -141,9 +160,6 @@ zabbix_export:
                     Проверьте последнюю ошибку элемента. HTTP 404 — проверьте FQDN и регистрацию узла на сервере {#WSUS}.
                     При массовой ошибке проверьте доступ прокси к IIS и работоспособность WSUS.
       macros:
-        - macro: '{$WSUS.ALLOWED}'
-          value: ''
-          description: 'Разрешённые адреса без конечного слеша через запятую, например http://wsus-a.example.org:8530,http://wsus-b.example.org:8530'
         - macro: '{$WSUS.INTERVAL}'
           value: 5m
           description: 'Интервал чтения реестра и прямых запросов к WSUS.'
