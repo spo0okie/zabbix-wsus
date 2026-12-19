@@ -19,14 +19,13 @@ $pool = 'ZabbixWsusLive'
 $app = 'wsus-live'
 $root = Join-Path $env:SystemDrive 'inetpub\ZabbixWsusLive'
 $bin = Join-Path $root 'bin'
-$source = Join-Path $PSScriptRoot '..\service\Status.cs'
+$dll = Join-Path $PSScriptRoot '..\WsusLive.dll'
 
 # Шаг 1. Проверить сервер и файлы
 # Вручную проверяем сайт в диспетчере IIS, а ASP.NET в диспетчере серверов.
-$compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $configFile = Join-Path $PSScriptRoot 'site\web.config'
 $handler = Join-Path $PSScriptRoot 'site\status.ashx'
-foreach ($file in $compiler, $source, $configFile, $handler) {
+foreach ($file in $configFile, $handler) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Не найден файл $file." }
 }
 $api = [Reflection.Assembly]::LoadWithPartialName('Microsoft.UpdateServices.Administration')
@@ -44,14 +43,14 @@ if ($existing) {
     throw "Проверьте существующий пул $pool и каталог $root перед установкой."
 }
 
-# Шаг 2. Собрать WsusLive.dll
-# Как и при ручной сборке, компилируем Status.cs с библиотекой местного WSUS.
-# При ошибке сборки рабочая версия в IIS останется на месте.
-$build = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
-$dll = Join-Path $build.FullName 'WsusLive.dll'
-& $compiler /nologo /target:library /codepage:65001 "/out:$dll" `
-    "/reference:$($api.Location)" /reference:System.Web.dll /reference:System.Configuration.dll $source
-if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать WsusLive.dll. См. сообщение компилятора выше.' }
+# Шаг 2. Проверить готовую WsusLive.dll
+# DLL лежит в корне распакованного релиза. В архиве исходников её нет.
+if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
+    throw 'Скачайте zabbix-wsus.zip из GitHub Releases и распакуйте архив целиком. Не найдена WsusLive.dll.'
+}
+if ([Reflection.AssemblyName]::GetAssemblyName($dll).Name -ne 'WsusLive') {
+    throw 'Проверьте файл WsusLive.dll в распакованном архиве.'
+}
 
 # Шаг 3. Создать пул приложений и каталог
 # В IIS это «Пулы приложений» → «Добавить пул приложений». Папку bin создаём на диске.
@@ -88,8 +87,6 @@ $proxySetting.SetAttribute('value', ($ProxyAddress -join ','))
 $config.Save((Join-Path $root 'web.config'))
 Copy-Item -LiteralPath $handler -Destination $root -Force
 Copy-Item -LiteralPath $dll -Destination $bin -Force
-Remove-Item -LiteralPath $dll
-Remove-Item -LiteralPath $build.FullName
 
 # Шаг 6. Добавить приложение в IIS
 # В IIS это «Сайты» → «WSUS Administration» → «Добавить приложение».

@@ -4,7 +4,9 @@
 опросе Zabbix Proxy обращается в IIS на WSUS площадки. Обработчик читает
 WSUS Admin API заново. Промежуточных файлов, фоновой задачи и кэша нет.
 
-[Установка и пилот](deploy/README.md) · [Шаблон Zabbix 6.0](zabbix/template_wsus_compliance.yaml) · [Код обработчика](service/Status.cs)
+**[Скачать готовый комплект zabbix-wsus.zip](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/zabbix-wsus.zip)**
+
+[Установка и пилот](deploy/README.md) · [Шаблон Zabbix 6.0](zabbix/template_wsus_compliance.yaml) · [Код обработчика](https://github.com/spo0okie/zabbix-wsus/blob/master/service/Status.cs)
 
 ```http
 GET /wsus-live/status.ashx?host=pc.example.org HTTP/1.1
@@ -54,3 +56,26 @@ wuauclt.exe /reportnow
 
 Проверьте время последнего отчёта и состояние компьютера в консоли WSUS.
 Если требуемых обновлений больше не осталось, тревога снимется после следующего успешного опроса Zabbix.
+
+## Сборка и выпуск для разработчика
+
+GitHub Actions запускает тесты и сборку при отправке изменений в `master`
+и для pull request. Вручную сборку можно запустить в **Actions → Сборка и выпуск → Run workflow**.
+Эти запуски сохраняют ZIP в артефактах без публикации релиза.
+
+Для выпуска выберите проверенный коммит в `master`, создайте новый тег вида
+`v1.2.3` и отправьте его в GitHub. Замените номер в обеих командах.
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+После успешной сборки GitHub Actions публикует `zabbix-wsus.zip` в Releases.
+Библиотека Microsoft.UpdateServices.Administration берётся из компонентов
+Windows Server и в архив не включается.
+
+В копии исходников локальные тесты запускаются командой `.\tests\run.ps1`
+в Windows PowerShell 5.1 x64. Они имитируют ответы WSUS. Для сборки
+`.\build.ps1` нужен компонент `UpdateServices-API`. Результат сборки
+находится в `out\zabbix-wsus.zip`.

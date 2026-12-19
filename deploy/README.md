@@ -4,7 +4,8 @@
 существующий сайт `WSUS Administration` и его порт HTTP 8530. Для проверки
 создаётся отдельный пул `ZabbixWsusLive`. Останавливать WSUS или весь IIS не нужно.
 
-Скопируйте проект целиком, например в `C:\Tools\zabbix-wsus`. Выполняйте
+Скачайте [zabbix-wsus.zip](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/zabbix-wsus.zip) и распакуйте целиком в `C:\Tools\zabbix-wsus`.
+В архиве **Source code** на GitHub нет готовой DLL. Выполняйте
 установку от имени администратора на сервере WSUS. Подготовьте три значения.
 
 | Что узнать | Пример для замены |
@@ -28,7 +29,7 @@ cd C:\Tools\zabbix-wsus
 ```
 
 Для нескольких прокси укажите `-ProxyAddress 192.0.2.10,192.0.2.11`.
-При повторном запуске укажите **весь список**. Скрипт заново собирает DLL,
+При повторном запуске укажите **весь список**. Скрипт копирует готовую DLL,
 заменяет файлы приложения, включая `web.config`, и перезапускает его пул.
 После успешной установки перейдите к [шагу 9](#check).
 
@@ -45,32 +46,19 @@ cd C:\Tools\zabbix-wsus
 2. Нажмите **Win+R**, введите `inetmgr`. Раскройте **имя сервера → Сайты**.
    Выберите **WSUS Administration → Привязки…**. Проверьте, что есть HTTP
    на порту 8530. Не меняйте привязки работающего WSUS.
-3. Проверьте наличие [Status.cs](../service/Status.cs), [status.ashx](site/status.ashx)
-   и [web.config](site/web.config) в копии проекта.
+3. Проверьте наличие [status.ashx](site/status.ashx)
+   и [web.config](site/web.config) в распакованном архиве.
 4. При первой установке убедитесь, что имя приложения `wsus-live`, пул
    `ZabbixWsusLive` и папка `C:\inetpub\ZabbixWsusLive` свободны. Если они уже
    существуют, проверьте их назначение перед заменой файлов. Ниже предполагается,
    что Windows установлена на диске C. На другом системном диске замените букву.
 
-### Шаг 2. Собрать WsusLive.dll
+### Шаг 2. Проверить готовую WsusLive.dll
 
-IIS запускает готовую библиотеку. Для её сборки нужен установленный на этом
-сервере WSUS Admin API. Visual Studio не требуется. Вставьте весь блок в
-**Windows PowerShell 5.1 x64** из меню «Пуск». Установочный скрипт при этом
-не запускается.
-
-```powershell
-cd C:\Tools\zabbix-wsus
-$api = [Reflection.Assembly]::LoadWithPartialName('Microsoft.UpdateServices.Administration')
-if (-not $api) { throw 'Не найдена библиотека WSUS Admin API.' }
-$compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $compiler /nologo /target:library /codepage:65001 /out:WsusLive.dll "/reference:$($api.Location)" /reference:System.Web.dll /reference:System.Configuration.dll .\service\Status.cs
-if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки. Проверьте вывод компилятора.' }
-Get-Item .\WsusLive.dll
-```
-
-Проверьте дату и время файла `C:\Tools\zabbix-wsus\WsusLive.dll`.
-При ошибке остановитесь. В папке могла остаться DLL от предыдущей сборки.
+Откройте в Проводнике `C:\Tools\zabbix-wsus`. В этой папке должны лежать
+`WsusLive.dll`, `README.md` и папки `deploy`, `zabbix`. Если DLL нет, откройте
+[страницу релиза](https://github.com/spo0okie/zabbix-wsus/releases/latest)
+и выберите **Assets → zabbix-wsus.zip**. Компиляция на сервере не требуется.
 
 ### Шаг 3. Создать пул приложений и каталог
 
@@ -100,7 +88,7 @@ Get-Item .\WsusLive.dll
 
 ### Шаг 5. Разместить файлы и указать IP прокси
 
-Скопируйте три файла по таблице. Пути слева отсчитываются от корня проекта.
+Скопируйте три файла по таблице. Пути слева отсчитываются от корня распакованного архива.
 
 | Откуда копировать | Куда положить |
 |---|---|
@@ -204,9 +192,3 @@ curl -i 'http://wsus.example.org:8530/wsus-live/status.ashx?host=pc.example.org'
 Для удаления приложения сначала исключите `IIS APPPOOL\ZabbixWsusLive` из
 `WSUS Reporters`, затем удалите приложение `wsus-live` в IIS и его отдельный
 пул `ZabbixWsusLive`. Файлы останутся в `%SystemDrive%\inetpub\ZabbixWsusLive`.
-
-## Локальные тесты
-
-Из корня проекта запустите `.\tests\run.ps1`. Нужен .NET Framework 4.x.
-Тесты вызывают обработчик с имитацией API. Подключение IIS к реальной
-реплике и импорт шаблона проверяются на пилоте.
