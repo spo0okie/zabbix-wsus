@@ -117,7 +117,7 @@ namespace WsusLive
             CheckUpdates(computer, response);
         }
 
-        /// <summary>Возвращает 0 при любом пропуске, 1 при полной установке и HTTP 503 при нехватке данных.</summary>
+        /// <summary>Возвращает 0 при подтверждённом пропуске и 1, если в отчёте таких пропусков нет.</summary>
         private static void CheckUpdates(IComputerTarget computer, HttpResponse response)
         {
             // LastReportedStatusTime — время последнего отчёта ПК о состоянии обновлений.
@@ -132,7 +132,6 @@ namespace WsusLive
             // последняя редакция одобрена хотя бы для одной группы компьютеров на сервере.
             var updates = new UpdateScope();
             updates.ApprovedStates = ApprovedStates.LatestRevisionApproved;
-            bool hasUnknownStatus = false;
 
             // Один запрос возвращает список состояний обновлений для выбранного ПК.
             // В каждой записи info есть два важных для нас поля. Например, Install и Downloaded
@@ -147,11 +146,6 @@ namespace WsusLive
                 // UpdateInstallationState — что сам ПК сообщил WSUS об этом обновлении.
                 switch (info.UpdateInstallationState)
                 {
-                    case UpdateInstallationState.Installed:
-                    case UpdateInstallationState.NotApplicable:
-                        // Уже установлено или этому компьютеру не требуется.
-                        continue;
-
                     case UpdateInstallationState.NotInstalled:           // Не установлено.
                     case UpdateInstallationState.Downloaded:             // Только скачано.
                     case UpdateInstallationState.Failed:                 // Установка завершилась ошибкой.
@@ -161,19 +155,12 @@ namespace WsusLive
                         return;
 
                     default:
-                        // Продолжаем поиск. Если найдём пропуск, сможем уверенно ответить 0.
-                        hasUnknownStatus = true;
-                        break;
+                        // Включая Unknown. Проверяем дальше, пока не найдём явный пропуск.
+                        continue;
                 }
             }
 
-            if (hasUnknownStatus)
-            {
-                response.StatusCode = 503;
-                return;
-            }
-
-            // Сюда попадаем и в случае, когда обязательных обновлений нет.
+            // Подтверждённых пропусков нет, даже если часть статусов неизвестна.
             response.Write("1");
         }
     }

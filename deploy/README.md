@@ -211,7 +211,9 @@ curl -i 'http://wsus.example.org:8530/wsus-live/status.ashx?host=pc.example.org'
 ```
 
 В обоих случаях ожидается HTTP 200 и один символ в теле ответа.
-`1` означает, что всё установлено, `0` — есть незавершённые обновления.
+`1` означает, что WSUS не сообщает о пропусках, даже если есть статусы `Unknown`.
+`0` означает, что хотя бы одно назначенное обновление имеет статус
+`NotInstalled`, `Downloaded`, `Failed` или `InstalledPendingReboot`.
 Затем укажите заведомо отсутствующий компьютер. Ожидается HTTP 404.
 
 На центральном WSUS дополнительно проверьте компьютер, который отчитывается
@@ -229,6 +231,19 @@ curl -i 'http://wsus.example.org:8530/wsus-live/status.ashx?host=pc.example.org'
 Подробнее о настройках IIS в справке Microsoft по [пулам приложений](https://learn.microsoft.com/en-us/iis/configuration/system.applicationhost/applicationpools/add/),
 [правам учётной записи пула](https://learn.microsoft.com/en-us/iis/manage/configuring-security/application-pool-identities)
 и [добавлению приложения](https://learn.microsoft.com/en-us/iis/configuration/system.applicationhost/sites/site/application/).
+
+## Диагностика одного компьютера
+
+На сервере WSUS из корня распакованного комплекта выполните
+
+```powershell
+.\deploy\testLive.ps1 -ComputerName pc.example.org -UnknownCsv .\unknown.csv
+```
+
+Скрипт сравнит ответ IIS с прямым запросом к WSUS от имени текущего пользователя.
+Без `-UnknownCsv` он покажет только сводку. С этим параметром он сохранит
+подробности назначенных обновлений со статусом `Unknown`, если они есть.
+Выберите новое имя файла для повторной выгрузки. Существующий CSV не перезаписывается.
 
 ## Zabbix
 

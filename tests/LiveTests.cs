@@ -115,13 +115,26 @@ class LiveTests
         Expect(200, "1", "host=branch.example.org");
         Expect(200, "1"); // Местный компьютер по-прежнему виден.
 
+        // Отчёт реплики: 478 неприменимых, 87 установленных и 80 неизвестных.
+        remote.Rows.Clear();
+        for (int i = 0; i < 478; i++)
+            remote.Rows.Add(new IUpdateInstallationInfo { UpdateInstallationState = UpdateInstallationState.NotApplicable });
+        for (int i = 0; i < 87; i++)
+            remote.Rows.Add(new IUpdateInstallationInfo { UpdateInstallationState = UpdateInstallationState.Installed });
+        for (int i = 0; i < 80; i++)
+            remote.Rows.Add(new IUpdateInstallationInfo { UpdateInstallationState = UpdateInstallationState.Unknown });
+        Expect(200, "1", "host=branch.example.org");
+        // Одно явно неустановленное обновление в конце списка должно вызвать тревогу.
+        remote.Rows.Add(new IUpdateInstallationInfo { UpdateInstallationState = UpdateInstallationState.NotInstalled });
+        Expect(200, "0", "host=branch.example.org");
+
         // При совпадении имён на двух серверах нельзя выбирать отчёт наугад.
         AdminProxy.Machines.Add(new IComputerTarget { FullDomainName = "branch.example.org" });
         Expect(409, "", "host=branch.example.org");
 
         var update = new IUpdateInstallationInfo();
         pc.Rows.Add(update);
-        Expect(503, ""); // Статус обновления пока неизвестен.
+        Expect(200, "1"); // Только Unknown, подтверждённых пропусков нет.
         update.UpdateInstallationState = UpdateInstallationState.Downloaded;
         Expect(200, "0");
         update.UpdateInstallationState = UpdateInstallationState.Failed;

@@ -24,6 +24,7 @@ $files = @(
     'README.md'
     'deploy\README.md'
     'deploy\installLive.ps1'
+    'deploy\testLive.ps1'
     'deploy\site\status.ashx'
     'deploy\site\web.config'
     'zabbix\template_wsus_compliance.yaml'

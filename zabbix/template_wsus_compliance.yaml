@@ -15,7 +15,7 @@ zabbix_export:
         - name: Templates
       items:
         - uuid: bfb45e49522f4881becc445cc8c965c9
-          name: 'Все требуемые обновления Windows установлены'
+          name: 'Нет подтверждённых пропусков обновлений Windows по данным WSUS'
           type: HTTP_AGENT
           key: wsus.updates.compliant
           delay: '{$WSUS.INTERVAL}'
@@ -23,7 +23,8 @@ zabbix_export:
           trends: '0'
           value_type: UNSIGNED
           description: |
-            1 — все необходимые обновления установлены, 0 — остались обновления или нужна перезагрузка.
+            1 — WSUS не сообщает о пропусках. Unknown не вызывает тревогу.
+            0 — хотя бы одно назначенное обновление имеет статус NotInstalled, Downloaded, Failed или InstalledPendingReboot.
             WSUS получает отчёт с задержкой. Для ручной отправки очереди на поддерживаемых версиях Windows выполните wuauclt.exe /reportnow.
           timeout: 10s
           url: 'http://{$WSUS}:{$WSUS.PORT}/wsus-live/status.ashx?host={HOST.HOST}'
