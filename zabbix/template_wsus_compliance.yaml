@@ -1,0 +1,61 @@
+zabbix_export:
+  version: '6.0'
+  date: '2026-12-18T00:00:00Z'
+  groups:
+    - uuid: 5035490e008c42f6a11f7c2747c36dd3
+      name: Templates
+  templates:
+    - uuid: 6f023fbfb8b349f79ef21100c832780d
+      template: 'WSUS Windows compliance'
+      name: 'WSUS Windows compliance'
+      description: |
+        На Windows-узле задайте техническое имя по FQDN в WSUS.
+        Макрос {$WSUS} с адресом WSUS задаётся на площадке или узле.
+      groups:
+        - name: Templates
+      items:
+        - uuid: bfb45e49522f4881becc445cc8c965c9
+          name: 'Все требуемые обновления Windows установлены'
+          type: HTTP_AGENT
+          key: wsus.updates.compliant
+          delay: '{$WSUS.INTERVAL}'
+          history: 30d
+          trends: '0'
+          value_type: UNSIGNED
+          description: |
+            1 — все необходимые обновления установлены, 0 — остались обновления или нужна перезагрузка.
+            WSUS получает отчёт с задержкой. Для ручной отправки очереди на поддерживаемых версиях Windows выполните wuauclt.exe /reportnow.
+          timeout: 10s
+          url: 'http://{$WSUS}:{$WSUS.PORT}/wsus-live/status.ashx?host={HOST.HOST}'
+          status_codes: '200'
+          follow_redirects: 'NO'
+          preprocessing:
+            - type: MATCHES_REGEX
+              parameters:
+                - '^[01]$'
+          tags:
+            - tag: component
+              value: wsus
+          triggers:
+            - uuid: d0bef69383e04729a60babb60017572c
+              expression: 'last(/WSUS Windows compliance/wsus.updates.compliant)=0'
+              name: 'Установлены не все требуемые обновления Windows'
+              priority: WARNING
+              description: 'Проверьте установку, необходимость перезагрузки и время последнего отчёта в WSUS.'
+            - uuid: 11ccf28221ea4864b26aab6b83f4b65b
+              expression: 'nodata(/WSUS Windows compliance/wsus.updates.compliant,{$WSUS.NODATA})=1'
+              name: 'Нет данных об установке обновлений Windows в WSUS'
+              priority: WARNING
+              description: |
+                Проверьте последнюю ошибку элемента. HTTP 404 — проверьте FQDN и регистрацию узла в WSUS площадки.
+                При массовой ошибке проверьте доступ прокси к IIS и работоспособность WSUS.
+      macros:
+        - macro: '{$WSUS.INTERVAL}'
+          value: 5m
+          description: 'Интервал прямых запросов к WSUS.'
+        - macro: '{$WSUS.NODATA}'
+          value: 30m
+          description: 'Допустимый перерыв между значениями. Задайте больше интервала опроса.'
+        - macro: '{$WSUS.PORT}'
+          value: '8530'
+          description: 'Порт HTTP сайта WSUS Administration.'
