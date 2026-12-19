@@ -19,42 +19,56 @@ $app = 'wsus-live'
 $root = Join-Path $env:SystemDrive 'inetpub\ZabbixWsusLive'
 $bin = Join-Path $root 'bin'
 $source = Join-Path $PSScriptRoot '..\service\Status.cs'
-$compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+
+# 1. Проверяем, что на сервере есть всё необходимое для работы приложения.
+$compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $api = [Reflection.Assembly]::LoadWithPartialName('Microsoft.UpdateServices.Administration')
-if (!$api) { throw 'WSUS Admin API not found' }
-if (!(Get-Website -Name $site)) { throw "IIS site not found: $site" }
-if (!(Get-WindowsFeature Web-Asp-Net45).Installed) { throw 'Install Web-Asp-Net45 first' }
+if (-not $api) { throw 'Не найдена библиотека WSUS Admin API.' }
+if (-not (Get-Website -Name $site)) { throw "Не найден сайт IIS «$site»." }
+if (-not (Get-WindowsFeature Web-Asp-Net45).Installed) { throw 'Сначала установите компонент Web-Asp-Net45.' }
+
+# При обновлении проверяем путь и пул, чтобы не перезаписать чужое приложение.
 $existing = Get-WebApplication -Site $site -Name $app
-if ($existing -and ($existing.physicalPath -ne $root -or $existing.applicationPool -ne $pool)) {
-    throw "Conflicting IIS application: $app"
-}
-if (!$existing -and ((Test-Path "IIS:\AppPools\$pool") -or (Test-Path $root))) {
-    throw "Check existing pool or folder before installation: $pool, $root"
+if ($existing) {
+    if ($existing.physicalPath -ne $root -or $existing.applicationPool -ne $pool) {
+        throw "Приложение $app уже использует другой каталог или пул IIS."
+    }
+} elseif ((Test-Path "IIS:\AppPools\$pool") -or (Test-Path $root)) {
+    throw "Проверьте существующий пул $pool и каталог $root перед установкой."
 }
 
-# Сначала проверяем сборку против API именно этой версии WSUS.
+# 2. Компилируем Status.cs во временном каталоге с библиотекой местного WSUS.
+# При ошибке сборки рабочая версия в IIS останется на месте.
 $build = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
 $dll = Join-Path $build.FullName 'WsusLive.dll'
-& $compiler /nologo /target:library /codepage:65001 "/out:$dll" "/reference:$($api.Location)" /reference:System.Web.dll /reference:System.Configuration.dll $source
-if ($LASTEXITCODE -ne 0) { throw 'WsusLive compilation failed' }
+& $compiler /nologo /target:library /codepage:65001 "/out:$dll" `
+    "/reference:$($api.Location)" /reference:System.Web.dll /reference:System.Configuration.dll $source
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать WsusLive.dll. См. сообщение компилятора выше.' }
 
-# Отдельный пул не требует изменения WsusPool или перезапуска всего IIS.
-if (!$existing) {
+# 3. Отдельный пул позволяет перезапускать проверку без остановки WSUS.
+if (-not $existing) {
     New-WebAppPool -Name $pool | Out-Null
     Set-ItemProperty "IIS:\AppPools\$pool" -Name managedRuntimeVersion -Value 'v4.0'
+    # Код 4 означает запуск от имени собственной учётной записи пула (ApplicationPoolIdentity).
     Set-ItemProperty "IIS:\AppPools\$pool" -Name processModel.identityType -Value 4
     New-Item -ItemType Directory -Path $bin -Force | Out-Null
 }
+
+# 4. Даём пулу право читать отчёты WSUS. Для добавления в локальную группу
+# переводим имя виртуальной учётной записи в её идентификатор Windows (SID).
 $identity = "IIS APPPOOL\$pool"
 $account = New-Object System.Security.Principal.NTAccount($identity)
 $sid = $account.Translate([System.Security.Principal.SecurityIdentifier])
 $group = [ADSI]"WinNT://$env:COMPUTERNAME/WSUS Reporters,group"
 $member = "WinNT://$($sid.Value)"
-if (!$group.IsMember($member)) { $group.Add($member) }
-& icacls.exe $root /grant "$($identity):(OI)(CI)RX" '*S-1-5-17:(OI)(CI)RX' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'icacls failed' }
+if (-not $group.IsMember($member)) { $group.Add($member) }
 
-# В каталог сайта попадают только сборка, точка входа и список адресов.
+# Пул и анонимный пользователь IIS (IUSR, S-1-5-17) получают чтение и запуск (RX).
+# Флаги OI и CI распространяют права на файлы и подкаталоги приложения.
+& icacls.exe $root /grant "$($identity):(OI)(CI)RX" '*S-1-5-17:(OI)(CI)RX' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Не удалось назначить права на каталог $root." }
+
+# 5. Записываем разрешённые IP в web.config и отключаем кэширование ответов IIS.
 $addresses = $ProxyAddress -join ','
 @"
 <configuration>
@@ -70,17 +84,28 @@ $addresses = $ProxyAddress -join ','
 Copy-Item -LiteralPath $dll -Destination $bin -Force
 Remove-Item -LiteralPath $dll
 Remove-Item -LiteralPath $build.FullName
+
+# При запросе status.ashx IIS вызовет метод ProcessRequest из WsusLive.dll.
 '<%@ WebHandler Language="C#" Class="WsusLive.Status" %>' |
     Set-Content -LiteralPath (Join-Path $root 'status.ashx') -Encoding ASCII
-if (!$existing) {
+if (-not $existing) {
     New-WebApplication -Site $site -Name $app -PhysicalPath $root -ApplicationPool $pool | Out-Null
 }
+
+# 6. Прокси подключается без пароля. Его IP проверяет сам обработчик.
+# Меняем параметры только для wsus-live, остальные приложения сайта не затрагиваем.
 $location = "$site/$app"
-Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $location -Filter 'system.webServer/security/authentication/anonymousAuthentication' -Name enabled -Value $true
-Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $location -Filter 'system.webServer/security/authentication/windowsAuthentication' -Name enabled -Value $false
+$auth = 'system.webServer/security/authentication'
+Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $location `
+    -Filter "$auth/anonymousAuthentication" -Name enabled -Value $true
+Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $location `
+    -Filter "$auth/windowsAuthentication" -Name enabled -Value $false
+
+# Перезапуск нужен, чтобы пул получил новые права группы WSUS Reporters.
 if ((Get-WebAppPoolState -Name $pool).Value -eq 'Started') {
     Restart-WebAppPool -Name $pool
 } else {
     Start-WebAppPool -Name $pool
 }
+Write-Host 'Для проверки замените pc.example.org на имя компьютера из WSUS и откройте адрес на сервере.'
 Write-Host "http://localhost:8530/$app/status.ashx?host=pc.example.org"

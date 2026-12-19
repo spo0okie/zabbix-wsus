@@ -1,113 +1,178 @@
 using System;
 using System.Configuration;
 using System.Net;
-using System.Text.RegularExpressions;
 using System.Web;
 using Microsoft.UpdateServices.Administration;
 
 namespace WsusLive
 {
-    /// <summary>Обработчик IIS для прямой проверки одного компьютера через локальный WSUS.</summary>
+    /// <summary>Проверяет обновления одного компьютера по запросу Zabbix.</summary>
     public sealed class Status : IHttpHandler
     {
-        // Между запросами состояние компьютера не сохраняется.
+        // IIS может повторно использовать обработчик. Данные WSUS читаем при каждом запросе.
         public bool IsReusable { get { return true; } }
 
-        /// <summary>Принимает GET от прокси площадки и выдаёт один бит либо ошибку без значения.</summary>
+        /// <summary>Точка входа IIS. Возвращает 1 или 0. При ошибке Zabbix не получит значение.</summary>
         public void ProcessRequest(HttpContext context)
         {
             var request = context.Request;
             var response = context.Response;
+
+            // Запрещаем кэширование и подмену пустого ответа страницей ошибки IIS.
             response.Cache.SetCacheability(HttpCacheability.NoCache);
             response.Cache.SetNoStore();
             response.TrySkipIisCustomErrors = true;
             response.ContentType = "text/plain";
+
             try
             {
-                if (!Allowed(request.UserHostAddress, ConfigurationManager.AppSettings["ProxyAddresses"]))
+                string proxies = ConfigurationManager.AppSettings["ProxyAddresses"];
+                if (!Allowed(request.UserHostAddress, proxies))
                 {
                     response.StatusCode = 403;
                     return;
                 }
+
                 if (request.HttpMethod != "GET")
                 {
                     response.StatusCode = 405;
                     return;
                 }
 
-                string value;
-                response.StatusCode = Check(request.QueryString["host"], out value);
-                if (value != null) response.Write(value);
+                // Например, для status.ashx?host=pc.example.org получим pc.example.org.
+                Check(request.QueryString["host"], response);
             }
             catch (Exception ex)
             {
-                // Детали исключений WSUS остаются на сервере.
+                // Ошибка связи с WSUS ничего не говорит об установке обновлений.
                 response.StatusCode = 503;
                 System.Diagnostics.Trace.TraceError("WSUS: {0}", ex);
             }
         }
 
-        /// <summary>Сверяет адрес TCP-клиента со списком IP прокси, разрешая локальную диагностику.</summary>
+        /// <summary>Разрешает запросы с самого сервера и с IP прокси из web.config.</summary>
         internal static bool Allowed(string remote, string addresses)
         {
-            IPAddress ip;
-            if (!IPAddress.TryParse(remote, out ip)) return false;
-            if (IPAddress.IsLoopback(ip)) return true;
-            foreach (var address in (addresses ?? "").Split(','))
+            IPAddress client;
+            if (!IPAddress.TryParse(remote, out client)) return false;
+            if (IPAddress.IsLoopback(client)) return true;
+            if (String.IsNullOrEmpty(addresses)) return false;
+
+            // Сравниваем целые IP, чтобы разрешение для 192.0.2.10 не давало доступ с 192.0.2.1.
+            foreach (string address in addresses.Split(','))
             {
-                IPAddress allowed;
-                if (IPAddress.TryParse(address, out allowed) && allowed.Equals(ip)) return true;
+                IPAddress proxy;
+                if (IPAddress.TryParse(address, out proxy) && proxy.Equals(client))
+                    return true;
             }
             return false;
         }
 
-        /// <summary>Возвращает HTTP-код для FQDN. Только при успехе записывает в value строку 0 или 1.</summary>
-        internal static int Check(string host, out string value)
+        /// <summary>Ищет компьютер по имени на местном WSUS. Проверка возможна только при одном совпадении.</summary>
+        private static void Check(string host, HttpResponse response)
         {
-            value = null;
-            if (String.IsNullOrEmpty(host) || host.Length > 253 ||
-                !Regex.IsMatch(host, @"\A(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\z"))
-                return 400;
+            if (String.IsNullOrWhiteSpace(host) || host.Length > 253)
+            {
+                response.StatusCode = 400;
+                return;
+            }
 
+            // GetUpdateServer() без параметров возвращает объект местного сервера WSUS.
+            // Через него читаем отчёты, уже полученные сервером. К самому ПК не подключаемся.
             var wsus = AdminProxy.GetUpdateServer();
-            var scope = new ComputerTargetScope { NameIncludes = host, IncludeDownstreamComputerTargets = false };
+
+            // ComputerTargetScope задаёт условия поиска. Запрос уйдёт при вызове GetComputerTargets.
+            var scope = new ComputerTargetScope();
+            scope.NameIncludes = host; // Имя компьютера содержит строку из параметра host.
+            scope.IncludeDownstreamComputerTargets = false; // Исключаем клиентов нижестоящих WSUS.
+
+            // GetComputerTargets возвращает список подходящих компьютеров, возможно пустой.
+            // candidate — очередная запись WSUS, computer — найденное точное совпадение.
             IComputerTarget computer = null;
             foreach (IComputerTarget candidate in wsus.GetComputerTargets(scope))
             {
-                // NameIncludes ищет подстроку. Совпадение должно быть полным и единственным.
-                if (!String.Equals(candidate.FullDomainName, host, StringComparison.OrdinalIgnoreCase)) continue;
-                if (computer != null) return 409;
+                // FullDomainName — полное имя из WSUS. Запрос pc.example.org может вернуть
+                // и testpc.example.org, поэтому сравниваем имена целиком без учёта регистра.
+                if (!String.Equals(candidate.FullDomainName, host, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (computer != null)
+                {
+                    // Две записи с одним именем. Нельзя определить, чей отчёт верный.
+                    response.StatusCode = 409;
+                    return;
+                }
                 computer = candidate;
             }
-            if (computer == null) return 404;
-            if (computer.LastReportedStatusTime == DateTime.MinValue) return 503;
 
-            var updates = new UpdateScope { ApprovedStates = ApprovedStates.LatestRevisionApproved };
-            bool unknown = false;
+            if (computer == null)
+            {
+                response.StatusCode = 404;
+                return;
+            }
+
+            // Передаём саму запись из WSUS. По ней можно запросить обновления именно этого ПК.
+            CheckUpdates(computer, response);
+        }
+
+        /// <summary>Возвращает 0 при любом пропуске, 1 при полной установке и HTTP 503 при нехватке данных.</summary>
+        private static void CheckUpdates(IComputerTarget computer, HttpResponse response)
+        {
+            // LastReportedStatusTime — время последнего отчёта ПК о состоянии обновлений.
+            // DateTime.MinValue означает, что ПК зарегистрирован, но ещё ни разу не отчитался.
+            if (computer.LastReportedStatusTime == DateTime.MinValue)
+            {
+                response.StatusCode = 503;
+                return;
+            }
+
+            // UpdateScope — фильтр для следующего запроса. Выбираем обновления, у которых
+            // последняя редакция одобрена хотя бы для одной группы компьютеров на сервере.
+            var updates = new UpdateScope();
+            updates.ApprovedStates = ApprovedStates.LatestRevisionApproved;
+            bool hasUnknownStatus = false;
+
+            // Один запрос возвращает список состояний обновлений для выбранного ПК.
+            // В каждой записи info есть два важных для нас поля. Например, Install и Downloaded
+            // означают, что обновление назначено этому ПК, но пока только скачано.
             foreach (IUpdateInstallationInfo info in computer.GetUpdateInstallationInfoPerUpdate(updates))
             {
-                // Учитываем действие одобрения для этой машины с учётом её групп.
-                if (info.UpdateApprovalAction != UpdateApprovalAction.Install) continue;
+                // UpdateApprovalAction — что WSUS предписывает этому ПК с учётом его групп.
+                // Если установка назначена только другой группе, пропускаем это обновление.
+                if (info.UpdateApprovalAction != UpdateApprovalAction.Install)
+                    continue;
+
+                // UpdateInstallationState — что сам ПК сообщил WSUS об этом обновлении.
                 switch (info.UpdateInstallationState)
                 {
-                    case UpdateInstallationState.NotInstalled:
-                    case UpdateInstallationState.Downloaded:
-                    case UpdateInstallationState.Failed:
-                    case UpdateInstallationState.InstalledPendingReboot:
-                        value = "0";
-                        return 200;
                     case UpdateInstallationState.Installed:
                     case UpdateInstallationState.NotApplicable:
-                        break;
+                        // Уже установлено или этому компьютеру не требуется.
+                        continue;
+
+                    case UpdateInstallationState.NotInstalled:           // Не установлено.
+                    case UpdateInstallationState.Downloaded:             // Только скачано.
+                    case UpdateInstallationState.Failed:                 // Установка завершилась ошибкой.
+                    case UpdateInstallationState.InstalledPendingReboot: // Нужна перезагрузка.
+                        // Любого из этих состояний достаточно для ответа 0.
+                        response.Write("0");
+                        return;
+
                     default:
-                        // Неопределённость не отменяет доказанный пропуск в следующей строке.
-                        unknown = true;
+                        // Продолжаем поиск. Если найдём пропуск, сможем уверенно ответить 0.
+                        hasUnknownStatus = true;
                         break;
                 }
             }
-            if (unknown) return 503;
-            value = "1";
-            return 200;
+
+            if (hasUnknownStatus)
+            {
+                response.StatusCode = 503;
+                return;
+            }
+
+            // Сюда попадаем и в случае, когда обязательных обновлений нет.
+            response.Write("1");
         }
     }
 }

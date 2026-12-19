@@ -81,23 +81,38 @@ class LiveTests
     {
         if (Status.Allowed("192.0.2.1", "192.0.2.10") || !Status.Allowed("192.0.2.1", "192.0.2.10,192.0.2.1"))
             throw new Exception("Invalid proxy filter");
+        // Только пустые, пробельные и слишком длинные имена отклоняем до поиска.
         Expect(400, "", "");
-        Expect(400, "", "host=pc");
-        Expect(400, "", "host=pc.example.org&host=other.example.org");
+        Expect(400, "", "host=");
+        Expect(400, "", "host=%20%20");
+        Expect(400, "", "host=" + new string('a', 254));
+        Expect(404, "", "host=" + new string('a', 253));
+        Expect(404, "", "host=pc.example.org&host=other.example.org");
+
+        // Короткое имя принимается, но только при точном совпадении с записью WSUS.
         AdminProxy.Machines.Add(new IComputerTarget { FullDomainName = "otherpc.example.org" });
         Expect(404, "");
+        Expect(404, "", "host=pc");
+        AdminProxy.Machines.Add(new IComputerTarget { FullDomainName = "PC" });
+        Expect(200, "1", "host=pc");
+
+        // Запрашиваем один и тот же компьютер, меняя данные на стороне WSUS.
         var pc = new IComputerTarget { FullDomainName = "pc.example.org" };
         AdminProxy.Machines.Add(pc);
-        Expect(200, "1");
+        Expect(200, "1"); // Нет обязательных обновлений.
         var update = new IUpdateInstallationInfo();
         pc.Rows.Add(update);
-        Expect(503, "");
-        foreach (var state in new[] { UpdateInstallationState.Downloaded, UpdateInstallationState.Failed,
-            UpdateInstallationState.InstalledPendingReboot, UpdateInstallationState.NotInstalled })
-        {
-            update.UpdateInstallationState = state;
-            Expect(200, "0");
-        }
+        Expect(503, ""); // Статус обновления пока неизвестен.
+        update.UpdateInstallationState = UpdateInstallationState.Downloaded;
+        Expect(200, "0");
+        update.UpdateInstallationState = UpdateInstallationState.Failed;
+        Expect(200, "0");
+        update.UpdateInstallationState = UpdateInstallationState.InstalledPendingReboot;
+        Expect(200, "0");
+        update.UpdateInstallationState = UpdateInstallationState.NotInstalled;
+        Expect(200, "0");
+
+        // Без одобрения на установку пропуск не учитывается.
         update.UpdateApprovalAction = UpdateApprovalAction.NotApproved;
         Expect(200, "1");
         update.UpdateApprovalAction = UpdateApprovalAction.Uninstall;
@@ -107,9 +122,11 @@ class LiveTests
         Expect(200, "1");
         update.UpdateInstallationState = UpdateInstallationState.NotApplicable;
         Expect(200, "1");
+        // Первое обновление неизвестно, но по второму уже есть подтверждённая ошибка.
         pc.Rows.Insert(0, new IUpdateInstallationInfo());
         update.UpdateInstallationState = UpdateInstallationState.Failed;
         Expect(200, "0");
+        // Нет отчёта, имя дублируется или WSUS недоступен.
         pc.LastReportedStatusTime = DateTime.MinValue;
         Expect(503, "");
         AdminProxy.Machines.Add(pc);
