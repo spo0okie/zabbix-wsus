@@ -8,13 +8,47 @@
     Не изменяет одобрения, настройки WSUS и БД.
 .PARAMETER ProxyAddress
     IP-адреса Zabbix Proxy, с которых разрешены запросы к обработчику.
+.PARAMETER SiteName
+    Точное имя сайта в IIS. Если пропустить, скрипт найдёт сайт по приложению ApiRemoting30.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][System.Net.IPAddress[]]$ProxyAddress)
+param(
+    [Parameter(Mandatory)][System.Net.IPAddress[]]$ProxyAddress,
+    [ValidateNotNullOrEmpty()][string]$SiteName
+)
+
+# Возвращает имя одного сайта IIS. При ошибке выбора останавливает установку до изменения IIS.
+function Resolve-WsusSiteName {
+    param([string]$RequestedName)
+
+    $sites = @(Get-Website)
+    if ($RequestedName) {
+        # Сравниваем имена целиком, чтобы опечатка не привела к выбору другого сайта.
+        foreach ($website in $sites) {
+            if ($website.Name -eq $RequestedName) { return $website.Name }
+        }
+        throw "Сайт «$RequestedName» не найден. Сайты IIS: $($sites.Name -join ', ')."
+    }
+
+    # Название сайта зависит от языка Windows. Путь приложения управления WSUS одинаков.
+    $candidates = @()
+    foreach ($website in $sites) {
+        $applications = Get-WebApplication -Site $website.Name
+        if ($applications.Path -contains '/ApiRemoting30') {
+            $candidates += $website.Name
+        }
+    }
+    if ($candidates.Count -eq 0) {
+        throw "Не найден сайт с ApiRemoting30. Укажите -SiteName. Сайты IIS: $($sites.Name -join ', ')."
+    }
+    if ($candidates.Count -gt 1) {
+        throw "Найдено несколько сайтов WSUS. Укажите -SiteName. Варианты: $($candidates -join ', ')."
+    }
+    return $candidates[0]
+}
 
 $ErrorActionPreference = 'Stop'
 Import-Module WebAdministration
-$site = 'WSUS Administration'
 $pool = 'ZabbixWsusLive'
 $app = 'wsus-live'
 $root = Join-Path $env:SystemDrive 'inetpub\ZabbixWsusLive'
@@ -30,7 +64,8 @@ foreach ($file in $configFile, $handler) {
 }
 $api = [Reflection.Assembly]::LoadWithPartialName('Microsoft.UpdateServices.Administration')
 if (-not $api) { throw 'Не найдена библиотека WSUS Admin API.' }
-if (-not (Get-Website -Name $site)) { throw "Не найден сайт IIS «$site»." }
+$site = Resolve-WsusSiteName -RequestedName $SiteName
+Write-Host "Выбран сайт IIS «$site»."
 if (-not (Get-WindowsFeature Web-Asp-Net45).Installed) { throw 'Сначала установите компонент Web-Asp-Net45.' }
 
 # При обновлении проверяем путь и пул, чтобы не перезаписать чужое приложение.
@@ -89,7 +124,7 @@ Copy-Item -LiteralPath $handler -Destination $root -Force
 Copy-Item -LiteralPath $dll -Destination $bin -Force
 
 # Шаг 6. Добавить приложение в IIS
-# В IIS это «Сайты» → «WSUS Administration» → «Добавить приложение».
+# В IIS это «Сайты» → выбранный на шаге 1 сайт WSUS → «Добавить приложение».
 if (-not $existing) {
     New-WebApplication -Site $site -Name $app -PhysicalPath $root -ApplicationPool $pool | Out-Null
 }
