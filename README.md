@@ -4,7 +4,18 @@
 опросе Zabbix Proxy обращается в IIS на WSUS площадки. Обработчик читает
 WSUS Admin API заново. Промежуточных файлов, фоновой задачи и кэша нет.
 
-**[Скачать готовый комплект zabbix-wsus.zip](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/zabbix-wsus.zip)**
+**[Скачать установщик installLive.ps1](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/installLive.ps1)** · [ZIP для установки без интернета](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/zabbix-wsus.zip)
+
+На сервере WSUS в Windows PowerShell 5.1 x64 от имени администратора
+запустите отдельный скрипт, указав свой IP прокси вместо примера.
+
+```powershell
+.\installLive.ps1 -ProxyAddress 192.0.2.10
+```
+
+Скрипт определит группу чтения WSUS по SID из реестра и скачает последний
+стабильный релиз. Для установки без интернета распакуйте ZIP и запустите
+`.\deploy\installLive.ps1` с тем же параметром.
 
 [Установка и пилот](deploy/README.md) · [Шаблон Zabbix 6.0](zabbix/template_wsus_compliance.yaml) · [Код обработчика](https://github.com/spo0okie/zabbix-wsus/blob/master/service/Status.cs)
 
@@ -71,7 +82,7 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-После успешной сборки GitHub Actions публикует `zabbix-wsus.zip` в Releases.
+После успешной сборки GitHub Actions публикует `installLive.ps1` и `zabbix-wsus.zip` в Releases.
 Библиотека Microsoft.UpdateServices.Administration берётся из компонентов
 Windows Server и в архив не включается.
 

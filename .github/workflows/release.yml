@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       - name: Проверить ответы обработчика с имитацией WSUS
         run: .\tests\run.ps1
+      - name: Проверить выбор группы и получение установочного комплекта
+        run: .\tests\installer.ps1
       - name: Установить библиотеку WSUS из компонентов Windows Server
         run: |
           $result = Install-WindowsFeature -Name UpdateServices-API
@@ -32,7 +34,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zabbix-wsus
-          path: out/zabbix-wsus.zip
+          path: |
+            out/zabbix-wsus.zip
+            out/installLive.ps1
           if-no-files-found: error
 
   release:
@@ -50,6 +54,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" zabbix-wsus.zip --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" zabbix-wsus.zip installLive.ps1 --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Zabbix WSUS $GITHUB_REF_NAME" \
-            --notes 'Скачайте zabbix-wsus.zip и распакуйте целиком. Инструкция находится в deploy/README.md. DLL уже собрана. На сервере требуется WSUS Admin API.'
+            --notes 'Для установки с интернетом скачайте installLive.ps1 и запустите с параметром -ProxyAddress. Скрипт определит группу чтения WSUS по SID, скачает последний стабильный ZIP и сверит SHA-256. Для установки именно этой версии без интернета распакуйте zabbix-wsus.zip. Инструкция находится в deploy/README.md.'

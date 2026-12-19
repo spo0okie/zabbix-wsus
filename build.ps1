@@ -35,4 +35,6 @@ foreach ($file in $files) {
 }
 $zip = Join-Path $out.FullName 'zabbix-wsus.zip'
 Compress-Archive -Path "$package\*" -DestinationPath $zip -Force
+# Отдельный установщик в GitHub Releases совпадает с файлом внутри архива.
+Copy-Item -LiteralPath "$package\deploy\installLive.ps1" -Destination $out.FullName -Force
 Write-Host "Готово: $zip"

@@ -4,7 +4,8 @@
 .DESCRIPTION
     Запускать администратором в Windows PowerShell 5.1 x64 на WSUS.
     Номера шагов совпадают с разделом «Ручная установка» в deploy/README.md.
-    Создаёт отдельный пул и добавляет его учётную запись в WSUS Reporters.
+    Добавляет учётную запись пула в группу чтения WSUS по SID из реестра.
+    Отдельный скрипт скачивает ZIP. В распакованном релизе использует локальные файлы.
     Не изменяет одобрения, настройки WSUS и БД.
 .PARAMETER ProxyAddress
     IP-адреса Zabbix Proxy, с которых разрешены запросы к обработчику.
@@ -47,26 +48,75 @@ function Resolve-WsusSiteName {
     return $candidates[0]
 }
 
+# Находит локальную группу чтения по идентификатору, который сохранил установщик WSUS.
+function Get-WsusReportersGroup {
+    $setup = 'HKLM:\SOFTWARE\Microsoft\Update Services\Server\Setup'
+    $sid = (Get-ItemProperty -LiteralPath $setup -Name WsusReportersSid -ErrorAction SilentlyContinue).WsusReportersSid
+    if (-not $sid) {
+        throw "В $setup отсутствует WsusReportersSid. Проверьте установку WSUS."
+    }
+
+    # По имени можно случайно выбрать другую группу. При несовпадении SID останавливаемся.
+    $group = Get-CimInstance -ClassName Win32_Group -Filter 'LocalAccount = TRUE' |
+        Where-Object { $_.SID -eq $sid }
+    if (-not $group) {
+        throw "Локальная группа чтения WSUS с SID $sid не найдена. Проверьте настройку WSUS."
+    }
+    return $group.Name
+}
+
+# Возвращает каталог комплекта. При запуске из распакованного ZIP интернет не нужен.
+function Get-WsusPackage {
+    param([string]$ScriptDirectory)
+
+    $parent = Split-Path $ScriptDirectory -Parent
+    if ((Split-Path $ScriptDirectory -Leaf) -eq 'deploy' -and
+        (Test-Path -LiteralPath (Join-Path $parent 'WsusLive.dll') -PathType Leaf)) {
+        return $parent
+    }
+
+    # Windows PowerShell 5.1 на старых серверах может по умолчанию не использовать TLS 1.2.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $release = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/spo0okie/zabbix-wsus/releases/latest'
+    $asset = $release.assets | Where-Object { $_.name -eq 'zabbix-wsus.zip' }
+    if (-not $asset -or -not $asset.digest) {
+        throw 'В последнем релизе отсутствует zabbix-wsus.zip или его контрольная сумма.'
+    }
+
+    # В новый каталог не попадут файлы от предыдущей установки.
+    $folder = Join-Path $env:TEMP ("zabbix-wsus-" + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $folder | Out-Null
+    $zip = Join-Path $folder 'zabbix-wsus.zip'
+    $package = Join-Path $folder 'package'
+    Write-Host "Скачиваем zabbix-wsus.zip из релиза $($release.tag_name)…"
+    Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $zip
+
+    # Сверяем ZIP с данными GitHub до распаковки и до любых изменений в IIS.
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+    if ("sha256:$hash" -ne $asset.digest) {
+        throw 'Контрольная сумма ZIP не совпала с SHA-256 релиза. Установка остановлена.'
+    }
+    Expand-Archive -LiteralPath $zip -DestinationPath $package
+    Write-Host "Комплект распакован в $package"
+    return $package
+}
+
 $ErrorActionPreference = 'Stop'
 Import-Module WebAdministration
 $pool = 'ZabbixWsusLive'
 $app = 'wsus-live'
 $root = Join-Path $env:SystemDrive 'inetpub\ZabbixWsusLive'
 $bin = Join-Path $root 'bin'
-$dll = Join-Path $PSScriptRoot '..\WsusLive.dll'
 
 # Шаг 1. Проверить сервер и файлы
 # Вручную проверяем сайт в диспетчере IIS, а ASP.NET в диспетчере серверов.
-$configFile = Join-Path $PSScriptRoot 'site\web.config'
-$handler = Join-Path $PSScriptRoot 'site\status.ashx'
-foreach ($file in $configFile, $handler) {
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Не найден файл $file." }
-}
 $api = [Reflection.Assembly]::LoadWithPartialName('Microsoft.UpdateServices.Administration')
 if (-not $api) { throw 'Не найдена библиотека WSUS Admin API.' }
 $site = Resolve-WsusSiteName -RequestedName $SiteName
 Write-Host "Выбран сайт IIS «$site»."
 if (-not (Get-WindowsFeature Web-Asp-Net45).Installed) { throw 'Сначала установите компонент Web-Asp-Net45.' }
+$groupName = Get-WsusReportersGroup
+Write-Host "Группа чтения WSUS «$groupName»."
 
 # При обновлении проверяем путь и пул, чтобы не перезаписать чужое приложение.
 $existing = Get-WebApplication -Site $site -Name $app
@@ -79,9 +129,12 @@ if ($existing) {
 }
 
 # Шаг 2. Проверить готовую WsusLive.dll
-# DLL лежит в корне распакованного релиза. В архиве исходников её нет.
-if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
-    throw 'Скачайте zabbix-wsus.zip из GitHub Releases и распакуйте архив целиком. Не найдена WsusLive.dll.'
+$package = Get-WsusPackage -ScriptDirectory $PSScriptRoot
+$dll = Join-Path $package 'WsusLive.dll'
+$configFile = Join-Path $package 'deploy\site\web.config'
+$handler = Join-Path $package 'deploy\site\status.ashx'
+foreach ($file in $dll, $configFile, $handler) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Не найден файл $file." }
 }
 if ([Reflection.AssemblyName]::GetAssemblyName($dll).Name -ne 'WsusLive') {
     throw 'Проверьте файл WsusLive.dll в распакованном архиве.'
@@ -99,13 +152,13 @@ if (-not $existing) {
 }
 
 # Шаг 4. Назначить права
-# Вручную добавляем учётную запись пула в локальную группу WSUS Reporters.
+# Добавляем учётную запись пула в группу, найденную на шаге 1.
 # Для добавления в локальную группу через PowerShell
 # переводим имя виртуальной учётной записи в её идентификатор Windows (SID).
 $identity = "IIS APPPOOL\$pool"
 $account = New-Object System.Security.Principal.NTAccount($identity)
 $sid = $account.Translate([System.Security.Principal.SecurityIdentifier])
-$group = [ADSI]"WinNT://$env:COMPUTERNAME/WSUS Reporters,group"
+$group = [ADSI]"WinNT://$env:COMPUTERNAME/$groupName,group"
 $member = "WinNT://$($sid.Value)"
 if (-not $group.IsMember($member)) { $group.Add($member) }
 
@@ -141,7 +194,7 @@ Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $locati
     -Filter "$auth/windowsAuthentication" -Name enabled -Value $false
 
 # Шаг 8. Перезапустить пул приложений
-# В IIS выбираем «Перезапустить» для ZabbixWsusLive, чтобы применить права WSUS Reporters.
+# В IIS выбираем «Перезапустить» для ZabbixWsusLive, чтобы применить права группы чтения.
 if ((Get-WebAppPoolState -Name $pool).Value -eq 'Started') {
     Restart-WebAppPool -Name $pool
 } else {
