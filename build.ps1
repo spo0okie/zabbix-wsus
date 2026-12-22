@@ -16,16 +16,23 @@ $dll = Join-Path $package 'WsusLive.dll'
 $source = Join-Path $PSScriptRoot 'service\Status.cs'
 $compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 & $compiler /nologo /target:library /optimize+ /codepage:65001 "/out:$dll" `
-    "/reference:$($api.Location)" /reference:System.Web.dll /reference:System.Configuration.dll $source
+    "/reference:$($api.Location)" /reference:System.Web.dll /reference:System.Web.Extensions.dll (Join-Path $PSScriptRoot 'service\Updates.cs') /reference:System.Configuration.dll $source
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать WsusLive.dll.' }
 
 # В архиве оставляем только файлы для инженера. Саму библиотеку WSUS предоставляет сервер.
 $files = @(
+    'ARMS.md'
+    'integrations\arms\autoload.php'
+    'integrations\arms\WsusProvider.php'
+    'integrations\arms\views\panel.php'
     'README.md'
     'deploy\README.md'
     'deploy\installLive.ps1'
+    'deploy\installRemote.bat'
+    'deploy\installRemote.ps1'
     'deploy\testLive.ps1'
     'deploy\site\status.ashx'
+    'deploy\site\updates.ashx'
     'deploy\site\web.config'
     'zabbix\template_wsus_compliance.yaml'
 )

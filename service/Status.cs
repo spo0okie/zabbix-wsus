@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Configuration;
 using System.Net;
 using System.Web;
@@ -6,48 +7,42 @@ using Microsoft.UpdateServices.Administration;
 
 namespace WsusLive
 {
-    /// <summary>Проверяет обновления одного компьютера по запросу Zabbix.</summary>
-    public sealed class Status : IHttpHandler
+    /// <summary>Общий вход IIS для проверки Zabbix и панели ARMS.</summary>
+    public abstract class Handler : IHttpHandler
     {
-        // IIS может повторно использовать обработчик. Данные WSUS читаем при каждом запросе.
         public bool IsReusable { get { return true; } }
+        protected abstract string AddressKey { get; }
 
-        /// <summary>Точка входа IIS. Возвращает 1 или 0. При ошибке Zabbix не получит значение.</summary>
+        /// <summary>Проверяет доступ и ищет единственную запись, включая клиентов реплик.</summary>
         public void ProcessRequest(HttpContext context)
         {
             var request = context.Request;
             var response = context.Response;
-
-            // Запрещаем кэширование и подмену пустого ответа страницей ошибки IIS.
             response.Cache.SetCacheability(HttpCacheability.NoCache);
             response.Cache.SetNoStore();
             response.TrySkipIisCustomErrors = true;
             response.ContentType = "text/plain";
-
             try
             {
-                string proxies = ConfigurationManager.AppSettings["ProxyAddresses"];
-                if (!Allowed(request.UserHostAddress, proxies))
-                {
-                    response.StatusCode = 403;
-                    return;
-                }
-
-                if (request.HttpMethod != "GET")
-                {
-                    response.StatusCode = 405;
-                    return;
-                }
-
-                // Например, для status.ashx?host=pc.example.org получим pc.example.org.
-                Check(request.QueryString["host"], response);
+                if (!Allowed(request.UserHostAddress, ConfigurationManager.AppSettings[AddressKey]))
+                    Error(response, 403, "forbidden");
+                else if (request.HttpMethod != "GET")
+                    Error(response, 405, "method");
+                else
+                    Check(context);
             }
             catch (Exception ex)
             {
-                // Ошибка связи с WSUS ничего не говорит об установке обновлений.
-                response.StatusCode = 503;
+                response.Clear();
+                Error(response, 503, "wsus_unavailable");
                 System.Diagnostics.Trace.TraceError("WSUS: {0}", ex);
             }
+        }
+
+        /// <summary>При ошибке метрику Zabbix оставляем пустой.</summary>
+        protected virtual void Error(HttpResponse response, int code, string reason)
+        {
+            response.StatusCode = code;
         }
 
         /// <summary>Разрешает запросы с самого сервера и с IP прокси из web.config.</summary>
@@ -69,11 +64,13 @@ namespace WsusLive
         }
 
         /// <summary>Ищет единственную запись компьютера среди клиентов WSUS и его реплик.</summary>
-        private static void Check(string host, HttpResponse response)
+        private void Check(HttpContext context)
         {
+            var response = context.Response;
+            string host = context.Request.QueryString["host"];
             if (String.IsNullOrWhiteSpace(host) || host.Length > 253)
             {
-                response.StatusCode = 400;
+                Error(response, 400, "invalid_host");
                 return;
             }
 
@@ -101,7 +98,7 @@ namespace WsusLive
                 if (computer != null)
                 {
                     // Две записи с одним именем. Нельзя определить, чей отчёт верный.
-                    response.StatusCode = 409;
+                    Error(response, 409, "duplicate");
                     return;
                 }
                 computer = candidate;
@@ -109,59 +106,63 @@ namespace WsusLive
 
             if (computer == null)
             {
-                response.StatusCode = 404;
+                Error(response, 404, "not_found");
                 return;
             }
 
-            // Передаём саму запись из WSUS. По ней можно запросить обновления именно этого ПК.
-            CheckUpdates(computer, response);
+            // На головном сервере отчёт реплики может отставать или отсутствовать.
+            if (Route(context, wsus, computer)) return;
+            if (computer.LastReportedStatusTime == DateTime.MinValue)
+                Error(response, 503, "no_report");
+            else
+                Render(context, computer);
         }
 
-        /// <summary>Возвращает 0 при подтверждённом пропуске и 1, если в отчёте таких пропусков нет.</summary>
-        private static void CheckUpdates(IComputerTarget computer, HttpResponse response)
+        /// <summary>По умолчанию Zabbix работает с локальной копией отчёта.</summary>
+        protected virtual bool Route(HttpContext context, IUpdateServer server, IComputerTarget pc)
         {
-            // LastReportedStatusTime — время последнего отчёта ПК о состоянии обновлений.
-            // DateTime.MinValue означает, что ПК зарегистрирован, но ещё ни разу не отчитался.
-            if (computer.LastReportedStatusTime == DateTime.MinValue)
+            return false;
+        }
+
+        /// <summary>Формирует ответ по отчёту клиента.</summary>
+        protected abstract void Render(HttpContext context, IComputerTarget pc);
+
+        /// <summary>Отбирает назначенные ПК обновления, включая неизвестные для сводки.</summary>
+        protected static IEnumerable<IUpdateInstallationInfo> Rows(IComputerTarget pc)
+        {
+            var scope = new UpdateScope { ApprovedStates = ApprovedStates.LatestRevisionApproved };
+            foreach (IUpdateInstallationInfo row in pc.GetUpdateInstallationInfoPerUpdate(scope))
             {
-                response.StatusCode = 503;
-                return;
-            }
-
-            // UpdateScope — фильтр для следующего запроса. Выбираем обновления, у которых
-            // последняя редакция одобрена хотя бы для одной группы компьютеров на сервере.
-            var updates = new UpdateScope();
-            updates.ApprovedStates = ApprovedStates.LatestRevisionApproved;
-
-            // Один запрос возвращает список состояний обновлений для выбранного ПК.
-            // В каждой записи info есть два важных для нас поля. Например, Install и Downloaded
-            // означают, что обновление назначено этому ПК, но пока только скачано.
-            foreach (IUpdateInstallationInfo info in computer.GetUpdateInstallationInfoPerUpdate(updates))
-            {
-                // UpdateApprovalAction — что WSUS предписывает этому ПК с учётом его групп.
-                // Если установка назначена только другой группе, пропускаем это обновление.
-                if (info.UpdateApprovalAction != UpdateApprovalAction.Install)
-                    continue;
-
-                // UpdateInstallationState — что сам ПК сообщил WSUS об этом обновлении.
-                switch (info.UpdateInstallationState)
+                if (row.UpdateApprovalAction != UpdateApprovalAction.Install) continue;
+                switch (row.UpdateInstallationState)
                 {
-                    case UpdateInstallationState.NotInstalled:           // Не установлено.
-                    case UpdateInstallationState.Downloaded:             // Только скачано.
-                    case UpdateInstallationState.Failed:                 // Установка завершилась ошибкой.
-                    case UpdateInstallationState.InstalledPendingReboot: // Нужна перезагрузка.
-                        // Любого из этих состояний достаточно для ответа 0.
-                        response.Write("0");
-                        return;
-
-                    default:
-                        // Включая Unknown. Проверяем дальше, пока не найдём явный пропуск.
-                        continue;
+                    case UpdateInstallationState.Unknown:
+                    case UpdateInstallationState.NotInstalled:
+                    case UpdateInstallationState.Downloaded:
+                    case UpdateInstallationState.Failed:
+                    case UpdateInstallationState.InstalledPendingReboot:
+                        yield return row;
+                        break;
                 }
             }
+        }
+    }
 
-            // Подтверждённых пропусков нет, даже если часть статусов неизвестна.
-            response.Write("1");
+    /// <summary>Булева метрика Zabbix без загрузки метаданных.</summary>
+    public sealed class Status : Handler
+    {
+        protected override string AddressKey { get { return "ProxyAddresses"; } }
+
+        /// <summary>Первого подтверждённого пропуска достаточно для тревоги.</summary>
+        protected override void Render(HttpContext context, IComputerTarget pc)
+        {
+            foreach (var row in Rows(pc))
+            {
+                if (row.UpdateInstallationState == UpdateInstallationState.Unknown) continue;
+                context.Response.Write("0");
+                return;
+            }
+            context.Response.Write("1");
         }
     }
 }

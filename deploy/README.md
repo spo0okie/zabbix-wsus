@@ -18,11 +18,53 @@ PowerShell 5.1 x64. Подготовьте три значения.
 
 ## Установка скриптом
 
+### Удалённая установка и обновление без интернета через PsExec
+
+На рабочей станции добавьте каталог с [PsExec](https://learn.microsoft.com/sysinternals/downloads/psexec)
+в `PATH`. Откройте CMD от имени администратора под учётной записью с правами
+администратора на целевом WSUS. Нужны доступ к `ADMIN$` и возможность запуска
+службы PsExec.
+
+Скопируйте `installRemote.bat` и `installRemote.ps1` из папки `deploy` в
+`C:\Tools\WSUS`. Положите рядом доверенный релизный архив `zabbix-wsus.zip`.
+Распаковывать его целиком не нужно.
+
+```bat
+cd /d C:\Tools\WSUS
+installRemote.bat wsus.example.org 192.0.2.10
+```
+
+Первый аргумент — имя или IPv4 сервера без `\\`, второй — IP Zabbix Proxy.
+По умолчанию архив ищется в текущем каталоге CMD. Третьим аргументом
+можно передать путь к другому архиву. Пример обновления с двумя прокси
+
+```bat
+installRemote.bat wsus.example.org "192.0.2.10,192.0.2.11" "D:\WSUS Releases\zabbix-wsus.zip"
+```
+
+Для обновления замените ZIP и повторите команду с **полным списком IP**.
+Установщик заменит файлы приложения, включая `web.config`, и перезапустит
+пул `ZabbixWsusLive`. Повторите команду для каждого сервера.
+
+Скрипт проверяет наличие DLL, установщика и файлов сайта в ZIP, извлекает их
+во временную папку через `ADMIN$` и запускает именно этот `installLive.ps1`
+через PsExec с ключом `-h`. После завершения удаляет временную копию.
+При коде возврата 0 перейдите к [шагу 9](#check).
+
 ### С интернетом
 
-Скачайте только [installLive.ps1](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/installLive.ps1)
-в отдельную папку, например `C:\Tools`. Проверьте содержимое файла перед запуском.
-Замените IP в примере на адрес своего Zabbix Proxy.
+Для установки последнего стабильного релиза **одной командой** замените
+`192.0.2.10` на IP своего Zabbix Proxy. Команда скачает установщик из GitHub
+во временную папку и сразу запустит его.
+
+```powershell
+& { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $file = "$env:TEMP\installLive-$([guid]::NewGuid()).ps1"; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/spo0okie/zabbix-wsus/releases/latest/download/installLive.ps1' -OutFile $file -ErrorAction Stop; & $file -ProxyAddress 192.0.2.10 }
+```
+
+Если хотите проверить скрипт перед запуском, скачайте
+[installLive.ps1](https://github.com/spo0okie/zabbix-wsus/releases/latest/download/installLive.ps1)
+в отдельную папку, например `C:\Tools`. Проверьте содержимое файла и запустите
+его со своим IP прокси.
 
 ```powershell
 cd C:\Tools
@@ -89,7 +131,7 @@ Get-Website | Select-Object Name
    `Администрирование WSUS` или `WSUS Administration`. Запомните его имя.
    Выберите этот сайт → **Привязки…**. Проверьте, что есть HTTP
    на порту 8530. Не меняйте привязки работающего WSUS.
-3. Проверьте наличие [status.ashx](site/status.ashx)
+3. Проверьте наличие [status.ashx](site/status.ashx), [updates.ashx](site/updates.ashx)
    и [web.config](site/web.config) в распакованном архиве.
 4. При первой установке убедитесь, что имя приложения `wsus-live`, пул
    `ZabbixWsusLive` и папка `C:\inetpub\ZabbixWsusLive` свободны. Если они уже
@@ -149,9 +191,11 @@ Get-Website | Select-Object Name
 |---|---|
 | `WsusLive.dll` из шага 2 | `C:\inetpub\ZabbixWsusLive\bin\WsusLive.dll` |
 | `deploy\site\status.ashx` | `C:\inetpub\ZabbixWsusLive\status.ashx` |
+| `deploy\site\updates.ashx` | `C:\inetpub\ZabbixWsusLive\updates.ashx` |
 | `deploy\site\web.config` | `C:\inetpub\ZabbixWsusLive\web.config` |
 
 Откройте в Блокноте **копию** `C:\inetpub\ZabbixWsusLive\web.config`.
+Для [панели ARMS](../ARMS.md) укажите IP серверов ARMS через запятую в `ArmsAddresses`. Пустое значение разрешает только локальную диагностику.
 В строке `ProxyAddresses` впишите адрес прокси между кавычками `value=""`.
 Пример для двух прокси
 

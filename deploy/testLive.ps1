@@ -6,13 +6,16 @@
     IIS работает от имени пула, а прямой запрос выполняется от имени оператора.
 .PARAMETER ComputerName
     Полное имя компьютера из параметра host.
+.PARAMETER Arms
+    Проверить сводку и список обновлений, вывести Location без перехода и ParentServerId.
 .PARAMETER UnknownCsv
     Сохранить подробности назначенных обновлений со статусом Unknown в указанный CSV.
     Существующий файл не перезаписывается.
 #>
 param(
     [Parameter(Mandatory)][string]$ComputerName,
-    [string]$UnknownCsv
+    [string]$UnknownCsv,
+    [switch]$Arms
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +79,28 @@ Write-Host "IIS без host (ожидается 400): $(Test-LiveRequest $url)"
 Write-Host "IIS для $($ComputerName): $(Test-LiveRequest $computerUrl)"
 
 try {
+    # Проверяем маршрут локально, без автоматического перехода с IP головного сервера.
+    if ($Arms) {
+        foreach ($suffix in '', '&details=1') {
+            $uri = $computerUrl.Replace('/status.ashx', '/updates.ashx') + $suffix
+            $request = [Net.HttpWebRequest]::Create($uri)
+            $request.AllowAutoRedirect = $false
+            $request.Timeout = 30000
+            $response = $null
+            try {
+                try { $response = $request.GetResponse() }
+                catch [Net.WebException] {
+                    $response = $_.Exception.Response
+                    if (!$response) { throw }
+                }
+                Write-Host "ARMS $uri HTTP $([int]$response.StatusCode) $($response.Headers['Location'])"
+                if ([int]$response.StatusCode -ne 302) {
+                    $reader = [IO.StreamReader]::new($response.GetResponseStream())
+                    try { Write-Host ($reader.ReadToEnd()) } finally { $reader.Dispose() }
+                }
+            } finally { if ($response) { $response.Dispose() } }
+        }
+    }
     $step = 'Подключение к локальному WSUS'
     $api = [Reflection.Assembly]::LoadWithPartialName('Microsoft.UpdateServices.Administration')
     if (-not $api) { throw 'Не найдена библиотека WSUS Admin API.' }
@@ -93,6 +118,12 @@ try {
 
     $step = 'LastReportedStatusTime'
     $pc = $computers[0]
+    if ($Arms) {
+        Write-Host "ParentServerId: $($pc.ParentServerId)"
+        if ($pc.ParentServerId -ne [guid]::Empty) {
+            Write-Host "Ожидается 302 на $($wsus.GetDownstreamServer($pc.ParentServerId).FullDomainName)"
+        }
+    }
     Write-Host "Последний отчёт (UTC): $($pc.LastReportedStatusTime.ToString('yyyy-MM-dd HH:mm:ss'))"
     if ($pc.LastReportedStatusTime -eq [DateTime]::MinValue) {
         Write-Host '503 — у этого WSUS нет первого отчёта компьютера.'

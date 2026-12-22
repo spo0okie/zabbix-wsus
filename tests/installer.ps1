@@ -77,3 +77,18 @@ if ((Get-Content "$package\WsusLive.dll") -ne 'test') { throw 'Ошибка ра
 $release = $null
 if ((Get-WsusPackage "$package\deploy") -ne $package) { throw 'Ошибка автономной установки.' }
 Write-Host 'OK: выбор группы, повторная установка, отказ в доступе, проверка SHA-256, распаковка и автономный режим.'
+
+# Проверяем независимость прав двух обработчиков и обновление без потери настроек.
+[xml]$settings = Get-Content "$PSScriptRoot\..\deploy\site\web.config" -Raw -Encoding UTF8
+$path = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+try {
+    Set-ArmsAccess $settings $path $true @('192.0.2.34','192.0.2.35')
+    $settings.Save($path)
+    Set-ArmsAccess $settings $path $true @()
+    $node = $settings.SelectSingleNode('//add[@key="ArmsAddresses"]')
+    if ($node.value) { throw 'Не очищены IP ARMS' }
+    Set-ArmsAccess $settings $path $false $null
+    if ($node.value -ne '192.0.2.34,192.0.2.35' -or $settings.SelectSingleNode('//add[@key="ProxyAddresses"]').value) {
+        throw 'Нарушено разделение доступа'
+    }
+} finally { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path } }

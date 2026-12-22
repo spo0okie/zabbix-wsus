@@ -9,13 +9,16 @@
     Не изменяет одобрения, настройки WSUS и БД.
 .PARAMETER ProxyAddress
     IP-адреса Zabbix Proxy, с которых разрешены запросы к обработчику.
+.PARAMETER ArmsAddress
+    IP серверов ARMS. При обновлении без параметра сохраняется прежний список. Для сброса передайте @().
 .PARAMETER SiteName
     Точное имя сайта в IIS. Если пропустить, скрипт найдёт сайт по приложению ApiRemoting30.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][System.Net.IPAddress[]]$ProxyAddress,
-    [ValidateNotNullOrEmpty()][string]$SiteName
+    [ValidateNotNullOrEmpty()][string]$SiteName,
+    [System.Net.IPAddress[]]$ArmsAddress
 )
 
 # Возвращает имя одного сайта IIS. При ошибке выбора останавливает установку до изменения IIS.
@@ -152,7 +155,8 @@ $package = Get-WsusPackage -ScriptDirectory $PSScriptRoot
 $dll = Join-Path $package 'WsusLive.dll'
 $configFile = Join-Path $package 'deploy\site\web.config'
 $handler = Join-Path $package 'deploy\site\status.ashx'
-foreach ($file in $dll, $configFile, $handler) {
+$updates = Join-Path $package 'deploy\site\updates.ashx'
+foreach ($file in $dll, $configFile, $handler, $updates) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Не найден файл $file." }
 }
 if ([Reflection.AssemblyName]::GetAssemblyName($dll).Name -ne 'WsusLive') {
@@ -185,12 +189,27 @@ Add-WsusPoolMember -Group $group -PoolSid $sid.Value
 & icacls.exe $root /grant "$($identity):(OI)(CI)RX" '*S-1-5-17:(OI)(CI)RX' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Не удалось назначить права на каталог $root." }
 
-# Шаг 5. Разместить файлы и указать IP прокси
+# Настраивает отдельный доступ ARMS, сохраняя разрешения при обычном обновлении.
+function Set-ArmsAccess {
+    param([xml]$Config, [string]$Path, [bool]$Specified, [Net.IPAddress[]]$Addresses)
+    $xpath = '/configuration/appSettings/add[@key="ArmsAddresses"]'
+    $value = $Addresses -join ','
+    if (!$Specified -and (Test-Path -LiteralPath $Path)) {
+        [xml]$previous = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+        $value = [string]$previous.SelectSingleNode($xpath).value
+    }
+    $Config.SelectSingleNode($xpath).SetAttribute('value', $value)
+}
+
+# Шаг 5. Разместить файлы и указать IP прокси и ARMS
 # Берём те же файлы, что и при ручной установке. Меняем только список IP в копии web.config.
 [xml]$config = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8
 $proxySetting = $config.SelectSingleNode('/configuration/appSettings/add[@key="ProxyAddresses"]')
 $proxySetting.SetAttribute('value', ($ProxyAddress -join ','))
-$config.Save((Join-Path $root 'web.config'))
+$webConfig = Join-Path $root 'web.config'
+Set-ArmsAccess $config $webConfig ($PSBoundParameters.ContainsKey('ArmsAddress')) $ArmsAddress
+$config.Save($webConfig)
+Copy-Item -LiteralPath $updates -Destination $root -Force
 Copy-Item -LiteralPath $handler -Destination $root -Force
 Copy-Item -LiteralPath $dll -Destination $bin -Force
 
@@ -223,3 +242,4 @@ if ((Get-WebAppPoolState -Name $pool).Value -eq 'Started') {
 # Имя реального ПК и доступ с прокси проверяет инженер после установки.
 Write-Host 'Для проверки замените pc.example.org на имя компьютера из WSUS и откройте адрес на сервере.'
 Write-Host "http://localhost:8530/$app/status.ashx?host=pc.example.org"
+Write-Host "http://localhost:8530/$app/updates.ashx?host=pc.example.org"
